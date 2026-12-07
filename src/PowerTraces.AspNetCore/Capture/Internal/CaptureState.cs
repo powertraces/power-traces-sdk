@@ -1,0 +1,219 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace PowerTraces.Capture;
+
+/// <summary>What <c>AddBodyCapture</c>, <c>AddHeaderCapture</c> and <c>AddUserCapture</c> set up,
+/// shared by the request middleware and the HttpClient handler. One per service collection; calling
+/// an <c>AddXxxCapture</c> again replaces that part's settings.</summary>
+internal sealed class CaptureState
+{
+    public const string ActivitySourceName = "PowerTraces.Http";
+
+    public static readonly ActivitySource Source = new(ActivitySourceName);
+
+    private Regex[]? _ownPaths;
+
+    public BodySettings? Body { get; set; }
+
+    public HeaderSettings? Headers { get; set; }
+
+    public PowerTracesUserCaptureOptions? User { get; set; }
+
+    public bool CapturesOutgoing => Body?.Outgoing == true || Headers?.Outgoing == true;
+
+    public static CaptureState GetOrAdd(IServiceCollection services)
+    {
+        if (services.FirstOrDefault(d => d.ServiceType == typeof(CaptureState))?.ImplementationInstance is CaptureState existing)
+        {
+            return existing;
+        }
+
+        var state = new CaptureState();
+        services.AddSingleton(state);
+        return state;
+    }
+
+    /// <summary>The dashboard's and the collector's own paths, never recorded.</summary>
+    public bool IsOwnPath(IServiceProvider services, string path)
+    {
+        var patterns = _ownPaths ??= services.GetServices<PowerTracesOwnEndpoint>()
+            .Select(e => Compile(e.PathPattern))
+            .OfType<Regex>()
+            .ToArray();
+        return Matches(patterns, path);
+    }
+
+    public static Regex? Compile(string pattern)
+    {
+        try
+        {
+            return new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    public static bool Matches(Regex[] patterns, string value)
+    {
+        foreach (var pattern in patterns)
+        {
+            try
+            {
+                if (pattern.IsMatch(value))
+                {
+                    return true;
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // Too slow on this value: not a match.
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Compiles <paramref name="patterns"/>, reporting and leaving out the ones that
+    /// aren't regular expressions.</summary>
+    public static Regex[] CompilePaths(IEnumerable<string> patterns, string part, PowerTracesProblems problems)
+    {
+        var compiled = new List<Regex>();
+        foreach (var pattern in patterns.Where(p => !string.IsNullOrWhiteSpace(p)))
+        {
+            if (Compile(pattern) is { } regex)
+            {
+                compiled.Add(regex);
+            }
+            else
+            {
+                problems.Report(part, PowerTracesProblemSeverity.Warning, $"ExcludePaths: '{pattern}' isn't a valid regular expression and is ignored.");
+            }
+        }
+
+        return compiled.ToArray();
+    }
+}
+
+/// <summary><see cref="PowerTracesBodyCaptureOptions"/>, checked and ready to use.</summary>
+internal sealed class BodySettings
+{
+    public required bool Incoming { get; init; }
+
+    public required bool Outgoing { get; init; }
+
+    public required Regex[] ContentTypes { get; init; }
+
+    public required int MaxBytes { get; init; }
+
+    public required HashSet<string> HiddenFields { get; init; }
+
+    public required Regex[] ExcludePaths { get; init; }
+
+    /// <summary>Whether a body with this content type is recorded.</summary>
+    public bool Captures(string? contentType)
+    {
+        if (BodyText.MediaType(contentType) is not { } media || !BodyText.IsText(media))
+        {
+            return false;
+        }
+
+        return ContentTypes.Length == 0 || CaptureState.Matches(ContentTypes, media);
+    }
+
+    public static BodySettings From(PowerTracesBodyCaptureOptions options, PowerTracesProblems problems)
+    {
+        const string Part = "BodyCapture";
+        if (!options.Incoming && !options.Outgoing)
+        {
+            problems.Report(Part, PowerTracesProblemSeverity.Warning, "Incoming and Outgoing are both off, so no body is recorded.");
+        }
+
+        var maxBytes = options.MaxBytes;
+        if (maxBytes < 1)
+        {
+            problems.Report(Part, PowerTracesProblemSeverity.Warning, $"MaxBytes must be at least 1 (found {maxBytes}); using the default, 16 KB.");
+            maxBytes = 16 * 1024;
+        }
+
+        foreach (var type in options.ContentTypes.Where(t => !string.IsNullOrWhiteSpace(t) && !t.Contains('*')))
+        {
+            if (BodyText.MediaType(type) is not { } media || !BodyText.IsText(media))
+            {
+                problems.Report(Part, PowerTracesProblemSeverity.Warning,
+                    $"ContentTypes: '{type}' isn't a text format, so its bodies aren't recorded. Only text formats (JSON, XML, form posts, text/*) can be.");
+            }
+        }
+
+        return new BodySettings
+        {
+            Incoming = options.Incoming,
+            Outgoing = options.Outgoing,
+            ContentTypes = options.ContentTypes.Where(t => !string.IsNullOrWhiteSpace(t)).Select(BodyText.ContentTypePattern).ToArray(),
+            MaxBytes = maxBytes,
+            HiddenFields = new HashSet<string>(
+                (options.UseDefaultHiddenFields ? PowerTracesBodyCaptureOptions.DefaultHiddenFields : [])
+                    .Concat(options.HiddenFields)
+                    .Where(f => !string.IsNullOrWhiteSpace(f))
+                    .Select(BodyText.NormalizeName),
+                StringComparer.Ordinal),
+            ExcludePaths = CaptureState.CompilePaths(options.ExcludePaths, Part, problems),
+        };
+    }
+}
+
+/// <summary><see cref="PowerTracesHeaderCaptureOptions"/>, checked and ready to use.</summary>
+internal sealed class HeaderSettings
+{
+    public required bool Incoming { get; init; }
+
+    public required bool Outgoing { get; init; }
+
+    /// <summary>Empty: every header.</summary>
+    public required HashSet<string> Headers { get; init; }
+
+    public required HashSet<string> Hidden { get; init; }
+
+    public required Regex[] ExcludePaths { get; init; }
+
+    /// <summary>Records <paramref name="headers"/> on <paramref name="activity"/> as
+    /// <c>{prefix}&lt;name&gt;</c>, each a list of values.</summary>
+    public void Record(Activity activity, string prefix, IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
+    {
+        foreach (var (name, values) in headers)
+        {
+            if (Headers.Count > 0 && !Headers.Contains(name))
+            {
+                continue;
+            }
+
+            activity.SetTag(prefix + name.ToLowerInvariant(), Hidden.Contains(name) ? [BodyText.Mask] : values.ToArray());
+        }
+    }
+
+    public static HeaderSettings From(PowerTracesHeaderCaptureOptions options, PowerTracesProblems problems)
+    {
+        const string Part = "HeaderCapture";
+        if (!options.Incoming && !options.Outgoing)
+        {
+            problems.Report(Part, PowerTracesProblemSeverity.Warning, "Incoming and Outgoing are both off, so no header is recorded.");
+        }
+
+        return new HeaderSettings
+        {
+            Incoming = options.Incoming,
+            Outgoing = options.Outgoing,
+            Headers = new HashSet<string>(options.Headers.Where(h => !string.IsNullOrWhiteSpace(h)).Select(h => h.Trim()), StringComparer.OrdinalIgnoreCase),
+            Hidden = new HashSet<string>(
+                (options.UseDefaultHiddenHeaders ? PowerTracesHeaderCaptureOptions.DefaultHiddenHeaders : [])
+                    .Concat(options.HiddenHeaders)
+                    .Where(h => !string.IsNullOrWhiteSpace(h))
+                    .Select(h => h.Trim()),
+                StringComparer.OrdinalIgnoreCase),
+            ExcludePaths = CaptureState.CompilePaths(options.ExcludePaths, Part, problems),
+        };
+    }
+}

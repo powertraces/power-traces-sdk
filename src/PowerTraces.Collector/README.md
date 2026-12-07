@@ -195,6 +195,10 @@ the app calls `.AddSourceSnapshots()` or `AddPowerTracesSourceSnapshots()`) arri
 `exception.details` and are stored as they are. The sending app needs only the `PowerTraces`
 package for that, next to its OTLP exporter.
 
+Bodies, headers and the signed-in user work the same way: an ASP.NET Core app that adds
+`.AddBodyCapture()`, `.AddHeaderCapture()` or `.AddUserCapture()` (package PowerTraces.AspNetCore)
+records them on its spans before they're sent, and the collector stores them as they arrive.
+
 The OTLP definitions are the official ones (open-telemetry/opentelemetry-proto v1.11.0,
 Apache-2.0; the license ships in the package as `opentelemetry-proto-LICENSE.txt`).
 
