@@ -44,9 +44,15 @@ public sealed class PowerTracesCollectorOptions
 
     /// <summary>Keys that senders must present, as <c>x-api-key: &lt;key&gt;</c> or
     /// <c>Authorization: Bearer &lt;key&gt;</c> (set them on the sending side with
-    /// <c>OTEL_EXPORTER_OTLP_HEADERS</c>). Empty (the default): no key needed. Read keys from
-    /// configuration or a secret store, never from source.</summary>
+    /// <c>OTEL_EXPORTER_OTLP_HEADERS</c>). Admins can also add keys on the dashboard (kept in the
+    /// database, see <see cref="ApiKeyStore"/>): both kinds are accepted. With none of either, no
+    /// key is needed. Read keys from configuration or a secret store, never from source.</summary>
     public IList<string> ApiKeys { get; } = [];
+
+    /// <summary>The store (by name) whose Settings table holds the API keys admins add on the
+    /// dashboard. Leave unset for the first registered store, as the dashboard does; when the
+    /// dashboard's <c>AccountStore</c> is set, set the same name here.</summary>
+    public string? ApiKeyStore { get; set; }
 
     /// <summary>The only addresses allowed to send: single addresses or CIDR ranges
     /// (<c>"10.0.0.0/8"</c>). Empty (the default): any address. Behind a proxy, the app must apply

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { NavLink, useLocation } from "react-router-dom"
-import { Archive, Ban, Database, GitBranch, LayoutDashboard, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, ScrollText, Sun, X } from "lucide-react"
+import { Archive, Ban, Database, GitBranch, KeyRound, LayoutDashboard, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, ScrollText, Sun, UserRound, Users, X } from "lucide-react"
 import clsx from "clsx"
 import { useTheme, type ThemeChoice } from "@/lib/theme"
 import { useAuth } from "@/components/AuthGate"
@@ -14,6 +14,12 @@ const navItems = [
   { to: "/logs", label: "Logs", icon: ScrollText, end: false },
   { to: "/ignored", label: "Ignore rules", icon: Ban, end: false },
   { to: "/retention", label: "Retention", icon: Archive, end: false },
+]
+
+/** Only for admins (the accounts in the app's settings). */
+const adminNavItems = [
+  { to: "/users", label: "Users", icon: Users, end: false },
+  { to: "/api-keys", label: "API keys", icon: KeyRound, end: false },
 ]
 
 const themeOptions: { value: ThemeChoice; label: string; icon: typeof Sun }[] = [
@@ -90,7 +96,7 @@ function Sidebar({ onNavigate, collapsed = false, onToggle }: { onNavigate?: () 
       )}
 
       <nav className={clsx("flex flex-col gap-0.5", collapsed ? "px-2" : "px-3")} aria-label="Main">
-        {navItems.map(({ to, label, icon: Icon, end }) => (
+        {[...navItems, ...(session?.isAdmin ? adminNavItems : [])].map(({ to, label, icon: Icon, end }) => (
           <NavLink
             key={to}
             to={to}
@@ -153,6 +159,17 @@ function Sidebar({ onNavigate, collapsed = false, onToggle }: { onNavigate?: () 
               <span className="min-w-0 flex-1 truncate text-xs text-[var(--text-muted)]" title={`Signed in as ${session.username}`}>
                 {session.username}
               </span>
+            )}
+            {session.canChangePassword && (
+              <NavLink
+                to="/account"
+                onClick={onNavigate}
+                aria-label="Account"
+                title="Account and password"
+                className="flex h-7 items-center rounded-md px-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--hover-strong)] hover:text-[var(--text)]"
+              >
+                <UserRound size={14} />
+              </NavLink>
             )}
             <button
               type="button"

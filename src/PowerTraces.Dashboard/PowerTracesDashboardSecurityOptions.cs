@@ -6,7 +6,8 @@ namespace PowerTraces.Dashboard;
 /// <remarks>
 /// Two independent locks, either or both of which can be turned on:
 /// <list type="bullet">
-/// <item><b>Login</b> (<see cref="Users"/>): people sign in on the dashboard's own login page and
+/// <item><b>Login</b> (<see cref="Users"/>, the admins; other users are added by an admin on the
+/// dashboard): people sign in on the dashboard's own login page and
 /// get a signed JSON Web Token (HS256), kept in an HttpOnly, SameSite=Strict cookie scoped to the
 /// mount, so page scripts can't read it and other sites can't send it. Scripts and other tools can
 /// send the same token as <c>Authorization: Bearer …</c> instead (the login response returns it).
@@ -19,8 +20,10 @@ namespace PowerTraces.Dashboard;
 /// </remarks>
 public sealed class PowerTracesDashboardSecurityOptions
 {
-    /// <summary>The accounts that may sign in: user name → password (case-sensitive). Leave empty
-    /// for no login. Read passwords from configuration or a secret store, never from source.</summary>
+    /// <summary>The admin accounts: user name → password (case-sensitive). Leave empty for no login.
+    /// Admins can do everything, and add the other users (and the collector's API keys) from the
+    /// dashboard; those are kept in the database (see <see cref="AccountStore"/>), not here. Read
+    /// passwords from configuration or a secret store, never from source.</summary>
     public IDictionary<string, string> Users { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
     /// <summary>Adds an account to <see cref="Users"/>.</summary>
@@ -29,6 +32,12 @@ public sealed class PowerTracesDashboardSecurityOptions
         Users[username] = password;
         return this;
     }
+
+    /// <summary>The store (by its name, as in the dashboard's store picker) that keeps the users and
+    /// collector API keys admins add from the dashboard. Leave unset for the first registered
+    /// store. When the collector runs in another app, set its
+    /// <c>PowerTracesCollectorOptions.ApiKeyStore</c> to the same database.</summary>
+    public string? AccountStore { get; set; }
 
     /// <summary>The secret the tokens are signed with: at least 32 characters, from configuration
     /// or a secret store. Set it whenever the app runs on more than one server, or people should

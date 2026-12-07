@@ -165,8 +165,8 @@ Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeader
 | `SourceSnapshots` | `PowerTracesSourceSnapshotOptions`, used by `.AddSourceSnapshots()`: `Lines` (default 5, at most 50), `Frames` (default 3, at most 20). |
 | `ServiceTracing` | `PowerTracesServiceTracingOptions`, used by `.AddServiceTracing<T>()` and `.AddAssemblyTracing<T>()`: `Exclude`, `RecordArguments`, `HiddenArguments`, `UseDefaultHiddenArguments`, `MaxArgumentLength`. |
 | `BodyCapture`, `HeaderCapture`, `UserCapture` | Used by `.AddBodyCapture()`, `.AddHeaderCapture()` and `.AddUserCapture()` (see the [PowerTraces.AspNetCore README](src/PowerTraces.AspNetCore)). |
-| `Dashboard` | `Prefix` (default `/otel`), `Hosts`, `Ui` (`Title`, `Subtitle`, `RetentionSweepInterval`; `null` turns the sweep off in this app), `Security` (`Users`, `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`). |
-| `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `SupportedProviders`, `Stores`, `ApiKeys`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
+| `Dashboard` | `Prefix` (default `/otel`), `Hosts`, `Ui` (`Title`, `Subtitle`, `RetentionSweepInterval`; `null` turns the sweep off in this app), `Security` (`Users`: the admin accounts, who add other users and collector API keys on the dashboard; `AccountStore`, `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`). |
+| `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `SupportedProviders`, `Stores`, `ApiKeys` (besides the keys admins create on the dashboard), `ApiKeyStore`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
 
 Things to know:
 

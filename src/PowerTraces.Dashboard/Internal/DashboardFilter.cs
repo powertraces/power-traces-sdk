@@ -12,8 +12,26 @@ internal static class DashboardFilter
         async (context, next) => check(context.HttpContext) is { } refused
             ? refused
             : await next(context).ConfigureAwait(false);
+
+    public static Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>> CreateAsync(Func<HttpContext, Task<IResult?>> check) =>
+        async (context, next) => await check(context.HttpContext).ConfigureAwait(false) is { } refused
+            ? refused
+            : await next(context).ConfigureAwait(false);
 #else
     public static Func<HttpContext, RequestDelegate, Task> Create(Func<HttpContext, IResult?> check) =>
         (context, next) => check(context) is { } refused ? refused.ExecuteAsync(context) : next(context);
+
+    public static Func<HttpContext, RequestDelegate, Task> CreateAsync(Func<HttpContext, Task<IResult?>> check) =>
+        async (context, next) =>
+        {
+            if (await check(context).ConfigureAwait(false) is { } refused)
+            {
+                await refused.ExecuteAsync(context).ConfigureAwait(false);
+            }
+            else
+            {
+                await next(context).ConfigureAwait(false);
+            }
+        };
 #endif
 }

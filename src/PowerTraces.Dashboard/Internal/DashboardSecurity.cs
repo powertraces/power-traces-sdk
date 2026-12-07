@@ -5,6 +5,8 @@ using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using PowerTraces.Dashboard.Accounts;
+using PowerTraces.Dashboard.Query;
 using PowerTraces.Internal;
 
 namespace PowerTraces.Dashboard.Internal;
@@ -26,6 +28,12 @@ internal sealed class DashboardSecurity
     private const string Issuer = "PowerTraces.Dashboard";
     private const string UsernameItem = "PowerTraces.Dashboard.Username";
     private const string ExpiresItem = "PowerTraces.Dashboard.ExpiresAt";
+    private const string AdminItem = "PowerTraces.Dashboard.IsAdmin";
+    // Token ids say what kind of account signed in: "a.<id>" for an admin from the settings,
+    // "u.<stamp>.<id>" for a user from the database, whose token is good only while its stamp is
+    // still the user's (a new password or deleting the user changes it).
+    private const string AdminTokenPrefix = "a.";
+    private const string UserTokenPrefix = "u.";
     private static readonly TimeSpan MaxTokenLifetime = TimeSpan.FromDays(7);
 
     private readonly Dictionary<string, byte[]> _passwordHashes;
@@ -42,6 +50,12 @@ internal sealed class DashboardSecurity
     private readonly string _apiPrefix;
     private readonly bool _showBlockedPage;
     private readonly string _title;
+    private readonly string? _accountStoreName;
+    private PowerTracesAccounts? _accounts;
+    private string? _accountsProblem;
+    private string? _accountStore;
+    private bool _accountStoreChosen;
+    private int _storeCount;
 
     public DashboardSecurity(string mountPrefix, PowerTracesDashboardSecurityOptions options, string title)
     {
@@ -49,6 +63,7 @@ internal sealed class DashboardSecurity
         _apiPrefix = mountPrefix + "/api";
         _showBlockedPage = options.ShowBlockedAddressPage;
         _title = title;
+        _accountStoreName = string.IsNullOrWhiteSpace(options.AccountStore) ? null : options.AccountStore!.Trim();
 
         _passwordHashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var (username, password) in options.Users)
@@ -103,6 +118,36 @@ internal sealed class DashboardSecurity
 
     public bool LoginEnabled => _tokens is not null;
 
+    /// <summary>Picks the store that keeps the users and API keys admins manage (see
+    /// <see cref="PowerTracesDashboardSecurityOptions.AccountStore"/>). Only with a login: without
+    /// an admin account there's no one to manage them.</summary>
+    public void UseAccounts(IEnumerable<(string Name, IDashboardStore Store)> stores, PowerTracesProblems problems)
+    {
+        if (!LoginEnabled)
+        {
+            return;
+        }
+
+        var list = stores.ToList();
+        _storeCount = list.Count;
+        _accountStoreChosen = _accountStoreName is not null;
+        _accounts = PowerTracesAccounts.Pick(list, _accountStoreName, out _accountsProblem, out _accountStore);
+        if (_accountsProblem is not null)
+        {
+            problems.Report("Dashboard", PowerTracesProblemSeverity.Warning,
+                _accountsProblem + " Only the admin accounts from the settings can sign in, and admins can't add users or API keys.");
+        }
+        else if (_storeCount > 1 && !_accountStoreChosen)
+        {
+            // With several stores, which one keeps the accounts should be a choice, not an accident
+            // of registration order: moving a store up the list would otherwise lose every user.
+            problems.Report("Dashboard", PowerTracesProblemSeverity.Warning,
+                $"There are {_storeCount} stores, and no {nameof(PowerTracesDashboardSecurityOptions.AccountStore)} says which keeps the dashboard's users and API keys, " +
+                $"so the first, \"{_accountStore}\", does. Set PowerTraces:Dashboard:Security:AccountStore (and the collector's ApiKeyStore, " +
+                "if it runs in another app) to the store they should be kept in.");
+        }
+    }
+
     public bool NetworkRestricted => !_networks.IsEmpty;
 
     /// <summary>Requests from outside <see cref="PowerTracesDashboardSecurityOptions.AllowedNetworks"/>
@@ -149,7 +194,7 @@ internal sealed class DashboardSecurity
 
     /// <summary>The API's gate: <see langword="null"/> when the request carries a valid token (the
     /// user is then on <see cref="HttpContext.User"/>), else the 401/403 to send.</summary>
-    public IResult? CheckToken(HttpContext context)
+    public async Task<IResult?> CheckTokenAsync(HttpContext context)
     {
         if (_tokens is null)
         {
@@ -169,7 +214,17 @@ internal sealed class DashboardSecurity
             fromCookie = true;
         }
 
-        if (string.IsNullOrEmpty(token) || Validate(token) is not { } claims)
+        TokenClaims? claims;
+        try
+        {
+            claims = string.IsNullOrEmpty(token) ? null : await ValidateAsync(token, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Unavailable();
+        }
+
+        if (claims is null)
         {
             return Results.Unauthorized();
         }
@@ -181,6 +236,7 @@ internal sealed class DashboardSecurity
 
         context.Items[UsernameItem] = claims.Username;
         context.Items[ExpiresItem] = claims.ExpiresAt;
+        context.Items[AdminItem] = IsAdminToken(claims);
         context.User = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(ClaimTypes.Name, claims.Username), new Claim("jti", claims.TokenId)], "PowerTraces.Dashboard"));
         return null;
@@ -191,14 +247,158 @@ internal sealed class DashboardSecurity
     /// <paramref name="protectedApi"/>.</summary>
     public void MapAuthEndpoints(IEndpointRouteBuilder open, IEndpointRouteBuilder protectedApi)
     {
-        open.MapPost("/api/auth/login", (LoginRequest request, HttpContext context) => Login(request, context));
-        open.MapPost("/api/auth/logout", (HttpContext context) => Logout(context));
+        open.MapPost("/api/auth/login", (LoginRequest request, HttpContext context) => LoginAsync(request, context));
+        open.MapPost("/api/auth/logout", (Func<HttpContext, Task<IResult>>)LogoutAsync);
 
-        protectedApi.MapGet("/auth/session", (HttpContext context) => Results.Ok(new SessionResponse(
-            (string)context.Items[UsernameItem]!, (DateTimeOffset)context.Items[ExpiresItem]!)));
+        protectedApi.MapGet("/auth/session", (HttpContext context) =>
+        {
+            if (!LoginEnabled)
+            {
+                return Results.NotFound();
+            }
+
+            var isAdmin = IsAdmin(context);
+            return Results.Ok(new SessionResponse(
+                (string)context.Items[UsernameItem]!, (DateTimeOffset)context.Items[ExpiresItem]!,
+                isAdmin, CanChangePassword: !isAdmin && _accounts is not null,
+                CanManageAccounts: isAdmin && _accounts is not null, AccountsProblem: isAdmin ? _accountsProblem : null,
+                AccountStore: isAdmin ? _accountStore : null, AccountStoreChosen: _accountStoreChosen, StoreCount: isAdmin ? _storeCount : 0));
+        });
+
+        protectedApi.MapPost("/auth/password", (ChangePasswordRequest request, HttpContext context) => ChangeOwnPasswordAsync(request, context));
     }
 
-    private IResult Login(LoginRequest request, HttpContext context)
+    /// <summary>User and API key management, under <c>api/admin</c>, for admins only.</summary>
+    public void MapAdminEndpoints(IEndpointRouteBuilder protectedApi)
+    {
+        protectedApi.MapGet("/admin/users", (Func<HttpContext, Task<IResult>>)(context => AsAdminAsync(context, async accounts => Results.Ok(new UsersResponse(
+            _passwordHashes.Keys.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
+            await accounts.ListUsersAsync(context.RequestAborted).ConfigureAwait(false))))));
+
+        protectedApi.MapPost("/admin/users", (NewUserRequest request, HttpContext context) => AsAdminAsync(context, async accounts =>
+        {
+            await accounts.AddUserAsync(request.Username ?? "", request.Password ?? "", Username(context), _passwordHashes.Keys, context.RequestAborted).ConfigureAwait(false);
+            return Results.NoContent();
+        }));
+
+        protectedApi.MapPut("/admin/users/{username}/password", (string username, SetPasswordRequest request, HttpContext context) => AsAdminAsync(context, async accounts =>
+        {
+            await accounts.SetPasswordAsync(username, request.Password ?? "", context.RequestAborted).ConfigureAwait(false);
+            return Results.NoContent();
+        }));
+
+        protectedApi.MapDelete("/admin/users/{username}", (string username, HttpContext context) => AsAdminAsync(context, async accounts =>
+        {
+            await accounts.DeleteUserAsync(username, context.RequestAborted).ConfigureAwait(false);
+            return Results.NoContent();
+        }));
+
+        protectedApi.MapGet("/admin/api-keys", (Func<HttpContext, Task<IResult>>)(context => AsAdminAsync(context, async accounts =>
+            Results.Ok(await accounts.ListApiKeysAsync(context.RequestAborted).ConfigureAwait(false)))));
+
+        protectedApi.MapPost("/admin/api-keys", (NewApiKeyRequest request, HttpContext context) => AsAdminAsync(context, async accounts =>
+            Results.Ok(await accounts.CreateApiKeyAsync(request.Name ?? "", Username(context), context.RequestAborted).ConfigureAwait(false))));
+
+        protectedApi.MapDelete("/admin/api-keys/{id:guid}", (Guid id, HttpContext context) => AsAdminAsync(context, async accounts =>
+        {
+            await accounts.DeleteApiKeyAsync(id, context.RequestAborted).ConfigureAwait(false);
+            return Results.NoContent();
+        }));
+    }
+
+    /// <summary>Runs <paramref name="action"/> for an admin: 404 without a login (there are no
+    /// admins then), 403 for anyone else, 503 when no store keeps the accounts; a refused change
+    /// is a 400 with the reason.</summary>
+    private async Task<IResult> AsAdminAsync(HttpContext context, Func<PowerTracesAccounts, Task<IResult>> action)
+    {
+        if (!LoginEnabled)
+        {
+            return Results.NotFound();
+        }
+
+        if (!IsAdmin(context))
+        {
+            return Results.Json(new ErrorResponse("Only an admin can do this.", null), statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        if (_accounts is null)
+        {
+            return Results.Json(new ErrorResponse(_accountsProblem ?? "No store keeps dashboard users and API keys.", null), statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        try
+        {
+            return await action(_accounts).ConfigureAwait(false);
+        }
+        catch (AccountException ex)
+        {
+            return Results.Json(new ErrorResponse(ex.Message, null), statusCode: StatusCodes.Status400BadRequest);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Unavailable();
+        }
+    }
+
+    /// <summary>A user from the database sets their own password, giving the current one. Their
+    /// other sessions end; this one gets a new token.</summary>
+    private async Task<IResult> ChangeOwnPasswordAsync(ChangePasswordRequest request, HttpContext context)
+    {
+        if (!LoginEnabled)
+        {
+            return Results.NotFound();
+        }
+
+        if (IsAdmin(context) || _accounts is null)
+        {
+            return Results.Json(new ErrorResponse("This account's password is set in the app's settings.", null), statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        var username = Username(context)!;
+        var now = DateTimeOffset.UtcNow;
+        var address = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        if (_throttle.RetryAfter(address, now) is { } wait)
+        {
+            return TooManyAttempts(context, wait);
+        }
+
+        try
+        {
+            if (await _accounts.CheckPasswordAsync(username, request.CurrentPassword ?? "", context.RequestAborted).ConfigureAwait(false) is null)
+            {
+                _throttle.RecordFailure(address, now);
+                return Results.Json(new ErrorResponse("The current password is wrong.", null), statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            await _accounts.SetPasswordAsync(username, request.NewPassword ?? "", context.RequestAborted).ConfigureAwait(false);
+            var stamp = await _accounts.StampOfAsync(username, context.RequestAborted).ConfigureAwait(false);
+            return SignIn(context, username, UserTokenPrefix + stamp + "." + Guid.NewGuid().ToString("N"));
+        }
+        catch (AccountException ex)
+        {
+            return Results.Json(new ErrorResponse(ex.Message, null), statusCode: StatusCodes.Status400BadRequest);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Unavailable();
+        }
+    }
+
+    private static bool IsAdmin(HttpContext context) => context.Items[AdminItem] is true;
+
+    private static string? Username(HttpContext context) => context.Items[UsernameItem] as string;
+
+    private static IResult Unavailable() =>
+        Results.Json(new ErrorResponse("The store that keeps the dashboard's users can't be reached right now.", null), statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    private static IResult TooManyAttempts(HttpContext context, TimeSpan wait)
+    {
+        var seconds = (int)Math.Ceiling(wait.TotalSeconds);
+        context.Response.Headers["Retry-After"] = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Results.Json(new ErrorResponse("Too many failed attempts. Try again later.", seconds), statusCode: StatusCodes.Status429TooManyRequests);
+    }
+
+    private async Task<IResult> LoginAsync(LoginRequest request, HttpContext context)
     {
         if (_tokens is null)
         {
@@ -214,21 +414,35 @@ internal sealed class DashboardSecurity
         var address = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         if (_throttle.RetryAfter(address, now) is { } wait)
         {
-            var seconds = (int)Math.Ceiling(wait.TotalSeconds);
-            context.Response.Headers["Retry-After"] = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            return Results.Json(new ErrorResponse("Too many failed sign-ins. Try again later.", seconds), statusCode: StatusCodes.Status429TooManyRequests);
+            return TooManyAttempts(context, wait);
         }
 
-        if (!CheckPassword(request.Username, request.Password))
+        string? tokenId;
+        try
+        {
+            tokenId = await CheckPasswordAsync(request.Username, request.Password, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Unavailable();
+        }
+
+        if (tokenId is null)
         {
             _throttle.RecordFailure(address, now);
             return Results.Json(new ErrorResponse("Wrong user name or password.", null), statusCode: StatusCodes.Status401Unauthorized);
         }
 
         _throttle.RecordSuccess(address);
+        return SignIn(context, request.Username!, tokenId);
+    }
 
+    /// <summary>Issues a token for <paramref name="username"/> and sets the cookie.</summary>
+    private IResult SignIn(HttpContext context, string username, string tokenId)
+    {
+        var now = DateTimeOffset.UtcNow;
         var expiresAt = now + _tokenLifetime;
-        var token = _tokens.Issue(request.Username!, Guid.NewGuid().ToString("N"), now, expiresAt);
+        var token = _tokens!.Issue(username, tokenId, now, expiresAt);
         context.Response.Cookies.Append(_cookieName, token, new CookieOptions
         {
             HttpOnly = true,
@@ -239,10 +453,10 @@ internal sealed class DashboardSecurity
             IsEssential = true,
         });
 
-        return Results.Ok(new LoginResponse(request.Username!, expiresAt, token));
+        return Results.Ok(new LoginResponse(username, expiresAt, token));
     }
 
-    private IResult Logout(HttpContext context)
+    private async Task<IResult> LogoutAsync(HttpContext context)
     {
         if (_tokens is null)
         {
@@ -259,7 +473,17 @@ internal sealed class DashboardSecurity
             ? authorization["Bearer ".Length..].Trim()
             : context.Request.Cookies.TryGetValue(_cookieName, out var cookie) ? cookie : null;
 
-        if (!string.IsNullOrEmpty(token) && Validate(token) is { } claims)
+        TokenClaims? claims = null;
+        try
+        {
+            claims = string.IsNullOrEmpty(token) ? null : await ValidateAsync(token, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The cookie is still removed below.
+        }
+
+        if (claims is not null)
         {
             var now = DateTimeOffset.UtcNow;
             foreach (var (id, expires) in _revoked)
@@ -292,24 +516,66 @@ internal sealed class DashboardSecurity
         return basePath.Length == 0 ? "/" : basePath;
     }
 
-    private TokenClaims? Validate(string token)
+    private async Task<TokenClaims?> ValidateAsync(string token, CancellationToken ct)
     {
         var claims = _tokens!.Validate(token, DateTimeOffset.UtcNow);
+        if (claims is null || _revoked.ContainsKey(claims.TokenId))
+        {
+            return null;
+        }
 
-        // A user removed from the configuration loses access at once, not when their token expires.
-        return claims is not null && _passwordHashes.ContainsKey(claims.Username) && !_revoked.ContainsKey(claims.TokenId)
-            ? claims
-            : null;
+        // An admin removed from the configuration loses access at once, not when their token expires.
+        if (IsAdminToken(claims))
+        {
+            return claims;
+        }
+
+        // A user from the database: only while they still exist with the same password, and while
+        // no admin of the same name was added to the settings since.
+        if (_accounts is null || _passwordHashes.ContainsKey(claims.Username) || !claims.TokenId.StartsWith(UserTokenPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var rest = claims.TokenId[UserTokenPrefix.Length..];
+        var dot = rest.IndexOf('.');
+        if (dot <= 0)
+        {
+            return null;
+        }
+
+        var stamp = await _accounts.StampOfAsync(claims.Username, ct).ConfigureAwait(false);
+        return stamp is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(stamp), Encoding.UTF8.GetBytes(rest[..dot])) ? claims : null;
     }
 
-    private bool CheckPassword(string? username, string? password)
+    private bool IsAdminToken(TokenClaims claims) =>
+        claims.TokenId.StartsWith(AdminTokenPrefix, StringComparison.Ordinal) && _passwordHashes.ContainsKey(claims.Username);
+
+    /// <summary>The new token's id when the password is right: an admin's from the settings, or
+    /// else a user's from the database; null otherwise.</summary>
+    private async Task<string?> CheckPasswordAsync(string? username, string? password, CancellationToken ct)
     {
+        if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
+        {
+            return null;
+        }
+
         // Hash and compare even for an unknown user, so response time doesn't tell which names exist.
-        var given = Hash(password ?? "");
-        byte[]? stored = null;
-        var known = username is not null && _passwordHashes.TryGetValue(username, out stored);
+        var given = Hash(password);
+        var isAdmin = _passwordHashes.TryGetValue(username, out var stored);
         var matches = CryptographicOperations.FixedTimeEquals(given, stored ?? UnknownUserHash);
-        return known && matches && !string.IsNullOrEmpty(password);
+        if (isAdmin)
+        {
+            return matches ? AdminTokenPrefix + Guid.NewGuid().ToString("N") : null;
+        }
+
+        if (_accounts is null)
+        {
+            return null;
+        }
+
+        var stamp = await _accounts.CheckPasswordAsync(username, password, ct).ConfigureAwait(false);
+        return stamp is null ? null : UserTokenPrefix + stamp + "." + Guid.NewGuid().ToString("N");
     }
 
     private static readonly byte[] UnknownUserHash = RandomNumberGenerator.GetBytes(32);
@@ -326,7 +592,18 @@ internal sealed class DashboardSecurity
 
     private sealed record LoginResponse(string Username, DateTimeOffset ExpiresAt, string Token);
 
-    private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt);
+    private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt, bool IsAdmin, bool CanChangePassword, bool CanManageAccounts, string? AccountsProblem,
+        string? AccountStore, bool AccountStoreChosen, int StoreCount);
+
+    internal sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
+
+    internal sealed record NewUserRequest(string? Username, string? Password);
+
+    internal sealed record SetPasswordRequest(string? Password);
+
+    internal sealed record NewApiKeyRequest(string? Name);
+
+    private sealed record UsersResponse(IReadOnlyList<string> Admins, IReadOnlyList<DashboardUserDto> Users);
 
     private sealed record ErrorResponse(string Error, int? RetryAfterSeconds);
 }
