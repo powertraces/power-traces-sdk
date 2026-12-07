@@ -60,7 +60,10 @@ public sealed class PowerTracesExporterOptions
     /// <c>exception.stacktrace</c> text and attaches the code around each of the app's own lines,
     /// as <see cref="ActivityExceptionExtensions.RecordExceptionWithSource"/> does. Off by default:
     /// it puts source code into the telemetry database. Source comes from PDB-embedded sources
-    /// (<c>&lt;EmbedAllSources&gt;true&lt;/EmbedAllSources&gt;</c>) or the files on disk.</summary>
+    /// (<c>&lt;EmbedAllSources&gt;true&lt;/EmbedAllSources&gt;</c>) or the files on disk.
+    /// <c>AddPowerTraces(...).AddSourceSnapshots()</c> does this in the app instead, from the
+    /// exception itself, whatever the spans are exported with (OTLP to the collector included);
+    /// exceptions it already covered are left as they are here.</summary>
     public bool CaptureSourceSnapshots { get; set; }
 
     /// <summary>Lines of source before and after the line that ran, for

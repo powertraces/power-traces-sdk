@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using OpenTelemetry;
 using OpenTelemetry.Trace;
+using PowerTraces.Diagnostics;
 using PowerTraces.Exporters;
 using PowerTraces.Storage;
 
@@ -26,5 +27,32 @@ public static class TracerProviderBuilderExtensions
     {
         builder.ConfigureServices(PowerTracesExportRegistry.Register);
         return builder.AddProcessor(sp => PowerTracesExportRegistry.TraceProcessor(sp, writer, options));
+    }
+
+    /// <summary>Adds source snapshots to every exception recorded with <c>Activity.AddException</c>,
+    /// whatever exporter the spans go to (OTLP to PowerTraces.Collector included). The same as
+    /// <c>AddPowerTraces(...).AddSourceSnapshots()</c>, for apps that set OpenTelemetry up without
+    /// it. It applies to the whole process; calling it again replaces the settings.</summary>
+    public static TracerProviderBuilder AddPowerTracesSourceSnapshots(this TracerProviderBuilder builder, Action<PowerTracesSourceSnapshotOptions>? configure = null)
+    {
+        var options = new PowerTracesSourceSnapshotOptions();
+        configure?.Invoke(options);
+        try
+        {
+            builder.ConfigureServices(services =>
+            {
+                options.Check(PowerTracesProblems.For(services));
+                SourceSnapshotRecorder.Enable(options.Lines, options.Frames);
+            });
+        }
+        catch (NotSupportedException)
+        {
+            // Called once the services were built (inside ConfigureOpenTelemetryTracerProvider):
+            // nowhere to report, so values out of range are brought back quietly.
+            options.Check(null);
+            SourceSnapshotRecorder.Enable(options.Lines, options.Frames);
+        }
+
+        return builder;
     }
 }

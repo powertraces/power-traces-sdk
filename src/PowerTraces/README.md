@@ -33,6 +33,14 @@ builder.Services.AddOpenTelemetry()
 That's it — spans and logs start landing in SQL Server under the `powertraces` schema, tables created
 automatically.
 
+## Exceptions with source snapshots
+
+`Activity.RecordExceptionWithSource(ex)` records an exception with its frames and the code around
+each of the app's own lines. `.AddSourceSnapshots()` on `AddPowerTraces(...)` (or
+`AddPowerTracesSourceSnapshots()` on the tracer) does the same for every exception recorded with
+`Activity.AddException`, including the instrumentation's. Both work without a database package, so
+an app that sends its telemetry over OTLP to PowerTraces.Collector gets them too.
+
 ## Extending to another database
 
 Implement `IStorageWriter` (write side) and, if you also want dashboard support, `IDashboardStore`
