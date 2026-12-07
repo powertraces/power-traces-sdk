@@ -53,6 +53,9 @@ internal sealed class DashboardSecurity
     private readonly string? _accountStoreName;
     private PowerTracesAccounts? _accounts;
     private string? _accountsProblem;
+    private string? _accountStore;
+    private bool _accountStoreChosen;
+    private int _storeCount;
 
     public DashboardSecurity(string mountPrefix, PowerTracesDashboardSecurityOptions options, string title)
     {
@@ -125,11 +128,23 @@ internal sealed class DashboardSecurity
             return;
         }
 
-        _accounts = PowerTracesAccounts.Pick(stores, _accountStoreName, out _accountsProblem);
+        var list = stores.ToList();
+        _storeCount = list.Count;
+        _accountStoreChosen = _accountStoreName is not null;
+        _accounts = PowerTracesAccounts.Pick(list, _accountStoreName, out _accountsProblem, out _accountStore);
         if (_accountsProblem is not null)
         {
             problems.Report("Dashboard", PowerTracesProblemSeverity.Warning,
                 _accountsProblem + " Only the admin accounts from the settings can sign in, and admins can't add users or API keys.");
+        }
+        else if (_storeCount > 1 && !_accountStoreChosen)
+        {
+            // With several stores, which one keeps the accounts should be a choice, not an accident
+            // of registration order: moving a store up the list would otherwise lose every user.
+            problems.Report("Dashboard", PowerTracesProblemSeverity.Warning,
+                $"There are {_storeCount} stores, and no {nameof(PowerTracesDashboardSecurityOptions.AccountStore)} says which keeps the dashboard's users and API keys, " +
+                $"so the first, \"{_accountStore}\", does. Set PowerTraces:Dashboard:Security:AccountStore (and the collector's ApiKeyStore, " +
+                "if it runs in another app) to the store they should be kept in.");
         }
     }
 
@@ -246,7 +261,8 @@ internal sealed class DashboardSecurity
             return Results.Ok(new SessionResponse(
                 (string)context.Items[UsernameItem]!, (DateTimeOffset)context.Items[ExpiresItem]!,
                 isAdmin, CanChangePassword: !isAdmin && _accounts is not null,
-                CanManageAccounts: isAdmin && _accounts is not null, AccountsProblem: isAdmin ? _accountsProblem : null));
+                CanManageAccounts: isAdmin && _accounts is not null, AccountsProblem: isAdmin ? _accountsProblem : null,
+                AccountStore: isAdmin ? _accountStore : null, AccountStoreChosen: _accountStoreChosen, StoreCount: isAdmin ? _storeCount : 0));
         });
 
         protectedApi.MapPost("/auth/password", (ChangePasswordRequest request, HttpContext context) => ChangeOwnPasswordAsync(request, context));
@@ -576,7 +592,8 @@ internal sealed class DashboardSecurity
 
     private sealed record LoginResponse(string Username, DateTimeOffset ExpiresAt, string Token);
 
-    private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt, bool IsAdmin, bool CanChangePassword, bool CanManageAccounts, string? AccountsProblem);
+    private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt, bool IsAdmin, bool CanChangePassword, bool CanManageAccounts, string? AccountsProblem,
+        string? AccountStore, bool AccountStoreChosen, int StoreCount);
 
     internal sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
 

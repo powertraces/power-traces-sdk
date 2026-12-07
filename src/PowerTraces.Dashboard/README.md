@@ -119,9 +119,18 @@ Admins see two more pages:
 Both are kept in a store's Settings table, which every built-in database has, so nothing is added
 to the configuration and every server sharing the database sees the same users and keys (within
 30 seconds; at once on the server where the change was made). Passwords are stored as
-PBKDF2-SHA256 hashes with a random salt, API keys as SHA-256 hashes. With several stores, the first
-one keeps them; pick another with `Security.AccountStore = "<store name>"` (and the collector's
-`ApiKeyStore`, if it runs in another app).
+PBKDF2-SHA256 hashes with a random salt, API keys as SHA-256 hashes.
+
+With several stores, say which one keeps them with `Security:AccountStore` (and the collector's
+`ApiKeyStore`, if it runs in another app):
+
+```json
+{ "PowerTraces": { "Dashboard": { "Security": { "AccountStore": "Main" } } } }
+```
+
+Left unset, the first store keeps them, and the dashboard lists that as a setup problem until a
+store is chosen: otherwise reordering the stores would silently move the accounts to an empty
+list. Both pages say which store keeps them.
 
 The API behind the pages, for admins only: `GET`/`POST api/admin/users`,
 `PUT api/admin/users/{name}/password`, `DELETE api/admin/users/{name}`, `GET`/`POST

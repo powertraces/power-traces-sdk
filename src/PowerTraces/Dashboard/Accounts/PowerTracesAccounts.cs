@@ -57,9 +57,11 @@ public sealed class PowerTracesAccounts
 
     /// <summary>The accounts kept in the store named <paramref name="storeName"/>, or in the first of
     /// <paramref name="stores"/> when no name is given; null, with the reason in
-    /// <paramref name="problem"/>, when there's no such store or it has no Settings table.</summary>
-    public static PowerTracesAccounts? Pick(IEnumerable<(string Name, IDashboardStore Store)> stores, string? storeName, out string? problem)
+    /// <paramref name="problem"/>, when there's no such store or it has no Settings table.
+    /// <paramref name="pickedStore"/> is the name of the store picked, when there is one.</summary>
+    public static PowerTracesAccounts? Pick(IEnumerable<(string Name, IDashboardStore Store)> stores, string? storeName, out string? problem, out string? pickedStore)
     {
+        pickedStore = null;
         var list = stores.ToList();
         var picked = string.IsNullOrWhiteSpace(storeName)
             ? list.Select(s => ((string Name, IDashboardStore Store)?)s).FirstOrDefault()
@@ -73,6 +75,7 @@ public sealed class PowerTracesAccounts
         }
 
         problem = null;
+        pickedStore = found.Name;
         var accounts = For(found.Store);
         if (accounts is null)
         {

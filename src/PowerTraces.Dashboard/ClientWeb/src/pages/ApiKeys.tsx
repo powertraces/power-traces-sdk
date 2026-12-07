@@ -16,7 +16,7 @@ export function ApiKeys() {
         title="API keys"
         subtitle="Keys that apps sending telemetry to the PowerTraces collector present, as x-api-key or Authorization: Bearer. Once there's a key, the collector refuses data without a valid one."
       />
-      <AdminOnly>
+      <AdminOnly what="API keys">
         <ApiKeysContent />
       </AdminOnly>
     </div>

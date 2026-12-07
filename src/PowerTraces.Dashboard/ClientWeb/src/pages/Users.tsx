@@ -17,7 +17,7 @@ export function Users() {
         title="Users"
         subtitle="People who can sign in to this dashboard. Users see everything the dashboard shows; only admins, from the app's settings, manage users and API keys."
       />
-      <AdminOnly>
+      <AdminOnly what="Users">
         <UsersContent />
       </AdminOnly>
     </div>

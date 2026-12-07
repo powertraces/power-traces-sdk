@@ -58,7 +58,7 @@ internal sealed class CollectorHandler
                 .Select(s => (s.Name, Store: services.GetKeyedService<IDashboardStore>(PowerTracesDashboardSources.StoreKey(s.Name))))
                 .Where(s => s.Store is not null)
                 .Select(s => (s.Name, s.Store!));
-            var accounts = PowerTracesAccounts.Pick(registered, options.ApiKeyStore, out var problem);
+            var accounts = PowerTracesAccounts.Pick(registered, options.ApiKeyStore, out var problem, out _);
             if (problem is not null && !string.IsNullOrWhiteSpace(options.ApiKeyStore))
             {
                 PowerTracesProblems.For(services).Report("Collector", PowerTracesProblemSeverity.Warning,
