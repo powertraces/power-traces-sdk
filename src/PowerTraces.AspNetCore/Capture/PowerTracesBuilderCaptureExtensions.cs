@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Http;
 using OpenTelemetry.Trace;
 using PowerTraces.Capture;
@@ -93,6 +94,7 @@ public static class PowerTracesBuilderCaptureExtensions
         }
 
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHttpMessageHandlerBuilderFilter, CaptureHandlerFilter>());
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, HttpDiagnosticsCapture>());
         builder.Services.ConfigureOpenTelemetryTracerProvider(tracing => tracing.AddSource(CaptureState.ActivitySourceName));
     }
 }

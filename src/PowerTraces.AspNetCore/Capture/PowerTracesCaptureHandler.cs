@@ -9,7 +9,9 @@ namespace PowerTraces;
 
 /// <summary>Records the bodies and headers of a call the app makes, as set up by
 /// <c>AddBodyCapture</c> and <c>AddHeaderCapture</c>. Added by itself to every client from
-/// <c>IHttpClientFactory</c>; for an <c>HttpClient</c> you create yourself, put it in front:
+/// <c>IHttpClientFactory</c>. Every other <c>HttpClient</c> still gets its headers, and its request
+/// body when it's in memory, recorded on HttpClient's own span; to record its reply's body too,
+/// put this handler in front:
 /// <c>new HttpClient(new PowerTracesCaptureHandler(services) { InnerHandler = new HttpClientHandler() })</c>.
 ///
 /// <para>HttpClient's own span ends when the reply's headers arrive, before anything reads its
@@ -21,6 +23,8 @@ namespace PowerTraces;
 /// as before.</para></summary>
 public sealed class PowerTracesCaptureHandler : DelegatingHandler
 {
+    private static readonly HttpRequestOptionsKey<bool> Recorded = new("PowerTraces.Capture");
+
     private readonly CaptureState? _state;
     private readonly IServiceProvider _services;
 
@@ -47,6 +51,8 @@ public sealed class PowerTracesCaptureHandler : DelegatingHandler
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
+        // HttpClient's own span is then left alone (see HttpDiagnosticsCapture).
+        request.Options.Set(Recorded, true);
         activity.SetTag("http.request.method", request.Method.Method);
         if (uri is { IsAbsoluteUri: true })
         {
@@ -105,6 +111,9 @@ public sealed class PowerTracesCaptureHandler : DelegatingHandler
         Finish(activity, request, response, requestBody, body, headers);
         return response;
     }
+
+    /// <summary>Whether a <see cref="PowerTracesCaptureHandler"/> records this request.</summary>
+    internal static bool Handles(HttpRequestMessage request) => request.Options.TryGetValue(Recorded, out var recorded) && recorded;
 
     private static void Finish(Activity activity, HttpRequestMessage request, HttpResponseMessage? response, CaptureRequestContent? requestBody, BodySettings? body, HeaderSettings? headers)
     {

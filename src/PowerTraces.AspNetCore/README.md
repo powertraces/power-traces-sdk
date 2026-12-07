@@ -58,10 +58,33 @@ How it works:
   (source `PowerTraces.Http`), records the call instead: method, address (without the query
   string), status code, bodies and headers. It's added to every `IHttpClientFactory` client by
   itself, outermost, so retries show as HttpClient spans under it. It ends once the first
-  `MaxBytes` of the reply have been read; the rest streams to the caller as before. For an
-  `HttpClient` you create yourself:
-  `new HttpClient(new PowerTracesCaptureHandler(services) { InnerHandler = new HttpClientHandler() })`.
+  `MaxBytes` of the reply have been read; the rest streams to the caller as before.
   Without `AddOpenTelemetry()`, add the source to your tracer: `.AddSource("PowerTraces.Http")`.
+- **Every other `HttpClient`** (`new HttpClient()`, or one a library creates). .NET's own HTTP
+  handler raises an event when each request starts and when its reply's headers arrive; that's
+  how OpenTelemetry's HttpClient instrumentation sees every client. PowerTraces listens to the
+  same events and records, on HttpClient's own span, the request and response headers and the
+  request body when it's already in memory (`StringContent`, `ByteArrayContent`, form posts).
+  The reply's body isn't: the span ends when the headers arrive, and reading the body there would
+  block a thread for the download. A body written while it's sent (`JsonContent`, a stream) isn't
+  either. This needs HttpClient's span, so `AddHttpClientInstrumentation()`.
+
+  To record everything for a client you create yourself, use the handler:
+
+  ```csharp
+  var client = new HttpClient(new PowerTracesCaptureHandler(app.Services)
+  {
+      InnerHandler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) },
+  });
+  ```
+
+  | | `IHttpClientFactory`, or the handler | Any other `HttpClient` |
+  |---|---|---|
+  | Request and response headers | ✅ | ✅ |
+  | Request body | ✅ | ✅ when in memory |
+  | Response body | ✅ | ❌ |
+
+  A call is recorded once: calls through the handler are left out of the events.
 
 Bodies can hold personal data. Hide what shouldn't be stored, and exclude paths such as sign-in.
 
