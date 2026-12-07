@@ -11,8 +11,9 @@ using Microsoft.Extensions.Hosting;
 
 namespace PowerTraces.Diagnostics;
 
-/// <summary>What <c>AddServiceTracing</c> set up, one per service collection: the patterns from
-/// every call (they add up), the settings from the last, and which registrations were wrapped.</summary>
+/// <summary>What <c>AddServiceTracing</c> and <c>AddAssemblyTracing</c> set up, one per service
+/// collection: the services and assemblies from every call (they add up), the settings from the
+/// last, and which registrations were wrapped.</summary>
 internal sealed class ServiceTracingState(IServiceCollection services, PowerTracesProblems problems)
 {
     public const string ActivitySourceName = "PowerTraces.Services";
@@ -21,13 +22,29 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
 
     private const string Part = "ServiceTracing";
 
-    private readonly List<Regex> _include = [];
     private readonly List<Regex> _exclude = [];
-    private readonly HashSet<string> _patterns = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _excludePatterns = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<ServiceDescriptor> _wrapped = [];
     private readonly HashSet<Type> _reportedOpenGenerics = [];
 
-    /// <summary>Read by every proxy at each call, so the last <c>AddServiceTracing</c> wins.</summary>
+    /// <summary>Interfaces from <c>AddServiceTracing&lt;IService&gt;()</c>.</summary>
+    private readonly HashSet<Type> _services = [];
+
+    /// <summary>Classes from <c>AddServiceTracing&lt;Service&gt;()</c>, traced through the
+    /// interfaces they're registered as.</summary>
+    private readonly HashSet<Type> _implementations = [];
+
+    /// <summary>Assemblies from <c>AddAssemblyTracing&lt;T&gt;()</c>.</summary>
+    private readonly HashSet<Assembly> _assemblies = [];
+
+    /// <summary>Which of <see cref="_services"/> and <see cref="_implementations"/> have had a
+    /// registration wrapped.</summary>
+    private readonly HashSet<Type> _found = [];
+
+    /// <summary>The settings every call shares and changes.</summary>
+    public PowerTracesServiceTracingOptions Options { get; } = new();
+
+    /// <summary><see cref="Options"/>, checked: read by every proxy at each call.</summary>
     public volatile ServiceTracingSettings Settings = ServiceTracingSettings.Default;
 
     public static ServiceTracingState GetOrAdd(IServiceCollection services, PowerTracesProblems problems)
@@ -42,10 +59,41 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
         return state;
     }
 
-    public void Add(PowerTracesServiceTracingOptions options)
+    public void AddService(Type service, PowerTracesServiceTracingOptions options)
     {
-        AddPatterns(options.Include, _include, "Include");
-        AddPatterns(options.Exclude, _exclude, "Exclude");
+        if (service.IsGenericTypeDefinition)
+        {
+            problems.Report(Part, PowerTracesProblemSeverity.Warning,
+                $"AddServiceTracing<{Name(service)}>(): an open generic can't be traced. Name a closed type, such as IRepository<Order>.");
+        }
+        else if (service.IsInterface)
+        {
+            _services.Add(service);
+        }
+        else
+        {
+            _implementations.Add(service);
+        }
+
+        Apply(options);
+    }
+
+    public void AddAssembly(Assembly assembly, PowerTracesServiceTracingOptions options)
+    {
+        _assemblies.Add(assembly);
+        Apply(options);
+    }
+
+    private void Apply(PowerTracesServiceTracingOptions options)
+    {
+        foreach (var pattern in options.Exclude.Where(p => !string.IsNullOrWhiteSpace(p)))
+        {
+            if (_excludePatterns.Add(pattern.Trim()))
+            {
+                _exclude.Add(Pattern(pattern));
+            }
+        }
+
         if (options.MaxArgumentLength < 1)
         {
             problems.Report(Part, PowerTracesProblemSeverity.Warning, $"MaxArgumentLength must be at least 1 (found {options.MaxArgumentLength}); using the default, 1024.");
@@ -63,22 +111,16 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
             options.MaxArgumentLength,
             _exclude.ToArray());
 
-        if (_include.Count == 0)
-        {
-            problems.Report(Part, PowerTracesProblemSeverity.Warning,
-                "Nothing is included, so no service is traced. Use AddServiceTracing<T>() (T's assembly), or add patterns to Include, such as \"MyApp.Orders.*\".");
-        }
-
         Wrap();
     }
 
-    /// <summary>Wraps every registration of an included interface that isn't wrapped yet.</summary>
-    public void Wrap()
+    /// <summary>Wraps every registration of a traced interface that isn't wrapped yet.</summary>
+    private void Wrap()
     {
         for (var i = 0; i < services.Count; i++)
         {
             var descriptor = services[i];
-            if (_wrapped.Contains(descriptor) || !Traces(descriptor.ServiceType))
+            if (_wrapped.Contains(descriptor) || descriptor.IsKeyedService || TracedBy(descriptor) is not { } reason)
             {
                 continue;
             }
@@ -95,11 +137,6 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
                 continue;
             }
 
-            if (descriptor.IsKeyedService)
-            {
-                continue;
-            }
-
             // The original registration moves under a key of its own, so the container still
             // creates, shares and disposes the real service exactly as before; the interface then
             // resolves to a proxy around it.
@@ -112,27 +149,59 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
                 descriptor.Lifetime);
             services[i] = replacement;
             _wrapped.Add(replacement);
+            _found.Add(reason);
         }
     }
 
-    /// <summary>Included interfaces registered after the last <c>AddServiceTracing</c>, which
-    /// therefore aren't traced.</summary>
+    /// <summary>Traced interfaces registered after the last call, which therefore aren't traced.</summary>
     public List<Type> Missed() =>
         services
-            .Where(d => !d.IsKeyedService && !_wrapped.Contains(d) && !d.ServiceType.IsGenericTypeDefinition && Traces(d.ServiceType))
+            .Where(d => !d.IsKeyedService && !_wrapped.Contains(d) && !d.ServiceType.IsGenericTypeDefinition && TracedBy(d) is not null)
             .Select(d => d.ServiceType)
             .Distinct()
             .ToList();
 
-    private bool Traces(Type type) =>
-        _include.Count > 0 && type.IsInterface && type != typeof(ServiceTracingState)
-        && (Matches(_include, type) && !Matches(_exclude, type));
-
-    private static bool Matches(IEnumerable<Regex> patterns, Type type)
+    /// <summary>Services and classes given to <c>AddServiceTracing&lt;T&gt;()</c> that nothing was
+    /// wrapped for.</summary>
+    public List<Type> NotFound()
     {
-        var fullName = Name(type);
-        var assembly = type.Assembly.GetName().Name ?? "";
-        return patterns.Any(p => p.IsMatch(fullName) || p.IsMatch(assembly));
+        var pending = services
+            .Where(d => !d.IsKeyedService && !_wrapped.Contains(d))
+            .Select(TracedBy)
+            .ToList();
+        return _services.Concat(_implementations).Where(t => !_found.Contains(t) && !pending.Contains(t)).ToList();
+    }
+
+    /// <summary>Why <paramref name="descriptor"/> is traced: the interface or class it was named
+    /// by, or the assembly's marker (<see cref="Assembly"/>); <see langword="null"/> when it isn't.</summary>
+    private Type? TracedBy(ServiceDescriptor descriptor)
+    {
+        var type = descriptor.ServiceType;
+        if (!type.IsInterface)
+        {
+            return null;
+        }
+
+        if (_services.Contains(type))
+        {
+            return type;
+        }
+
+        var implementation = descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType();
+        if (implementation is not null && _implementations.Contains(implementation))
+        {
+            return implementation;
+        }
+
+        // A whole assembly: the interface is declared in it, or the class registered for it is.
+        if (_assemblies.Count > 0
+            && (_assemblies.Contains(type.Assembly) || (implementation is not null && _assemblies.Contains(implementation.Assembly)))
+            && !_exclude.Any(p => p.IsMatch(Name(type))))
+        {
+            return typeof(Assembly);
+        }
+
+        return null;
     }
 
     /// <summary>The interface's name without generic arity noise: <c>MyApp.IRepository&lt;Order&gt;</c>.</summary>
@@ -145,32 +214,15 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
             name = name.Substring(0, tick);
         }
 
-        return type.IsGenericType
+        return type.IsGenericType && !type.IsGenericTypeDefinition
             ? $"{name}<{string.Join(", ", type.GetGenericArguments().Select(a => Name(a, full: false)))}>"
             : name;
     }
 
-    /// <summary>A pattern as a regex: <c>*</c> matches anything, and a trailing <c>.*</c> may
-    /// also match nothing, so <c>MyApp.Orders.*</c> matches the assembly <c>MyApp.Orders</c>.</summary>
-    public static Regex Pattern(string pattern)
-    {
-        var trimmed = pattern.Trim();
-        var tail = trimmed.EndsWith(".*", StringComparison.Ordinal) ? @"(\..*)?" : "";
-        var body = tail.Length > 0 ? trimmed.Substring(0, trimmed.Length - 2) : trimmed;
-        return new Regex("^" + Regex.Escape(body).Replace(@"\*", ".*") + tail + "$",
+    /// <summary>An <c>Exclude</c> pattern as a regex: <c>*</c> matches anything.</summary>
+    public static Regex Pattern(string pattern) =>
+        new("^" + Regex.Escape(pattern.Trim()).Replace(@"\*", ".*") + "$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-    }
-
-    private void AddPatterns(IEnumerable<string> patterns, List<Regex> target, string setting)
-    {
-        foreach (var pattern in patterns.Where(p => !string.IsNullOrWhiteSpace(p)))
-        {
-            if (_patterns.Add(setting + "\n" + pattern.Trim()))
-            {
-                target.Add(Pattern(pattern));
-            }
-        }
-    }
 
     private static ServiceDescriptor Keyed(ServiceDescriptor descriptor, object key)
     {
@@ -188,19 +240,29 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
     }
 }
 
-/// <summary>Reports, at startup, included interfaces that were registered after
-/// <c>AddServiceTracing</c> and so aren't traced.</summary>
+/// <summary>Reports, at startup, traced interfaces that were registered after
+/// <c>AddServiceTracing</c>/<c>AddAssemblyTracing</c> and so aren't traced, and services given to
+/// <c>AddServiceTracing&lt;T&gt;()</c> that were never registered through an interface.</summary>
 internal sealed class ServiceTracingCheck(ServiceTracingState state, PowerTracesProblems problems) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
         var missed = state.Missed();
+        var notFound = state.NotFound();
+        if (notFound.Count > 0)
+        {
+            problems.Report("ServiceTracing", PowerTracesProblemSeverity.Warning,
+                $"AddServiceTracing<T>(): {string.Join(", ", notFound.Select(t => ServiceTracingState.Name(t)))} " +
+                $"{(notFound.Count == 1 ? "isn't" : "aren't")} registered as an interface's service (with AddScoped<IService, Service>() or similar), " +
+                "so nothing is traced for it. A class registered as itself, or through a factory, can't be traced.");
+        }
+
         if (missed.Count > 0)
         {
             problems.Report("ServiceTracing", PowerTracesProblemSeverity.Warning,
                 $"{string.Join(", ", missed.Take(5).Select(t => ServiceTracingState.Name(t)))}{(missed.Count > 5 ? $" and {missed.Count - 5} more" : "")} " +
-                $"{(missed.Count == 1 ? "was" : "were")} registered after AddServiceTracing(), so {(missed.Count == 1 ? "it isn't" : "they aren't")} traced. " +
-                "Call AddServiceTracing() after registering your services.");
+                $"{(missed.Count == 1 ? "was" : "were")} registered after AddServiceTracing()/AddAssemblyTracing(), so {(missed.Count == 1 ? "it isn't" : "they aren't")} traced. " +
+                "Call them after registering your services.");
         }
 
         return Task.CompletedTask;

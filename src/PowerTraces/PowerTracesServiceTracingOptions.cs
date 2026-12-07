@@ -1,20 +1,16 @@
 namespace PowerTraces;
 
-/// <summary>Settings for <c>AddPowerTraces(...).AddServiceTracing()</c>: a span for every call to
-/// the app's own services, through their interfaces. From configuration: the
-/// <c>PowerTraces:ServiceTracing</c> section.</summary>
+/// <summary>Settings for <c>AddServiceTracing&lt;T&gt;()</c> and <c>AddAssemblyTracing&lt;T&gt;()</c>:
+/// a span for every call to the app's own services, through their interfaces. What is traced is
+/// chosen by type only, with those calls; these settings say how. They're shared by every call:
+/// read from the <c>PowerTraces:ServiceTracing</c> section, then changed by each call's
+/// <c>configure</c>.</summary>
 public sealed class PowerTracesServiceTracingOptions
 {
-    /// <summary>Which services are traced: patterns matched against the service interface's full
-    /// name (<c>MyApp.Orders.IOrderService</c>) and its assembly's name, ignoring case. <c>*</c>
-    /// matches anything, and <c>MyApp.Orders.*</c> also matches the assembly <c>MyApp.Orders</c>
-    /// itself. <c>AddServiceTracing&lt;T&gt;()</c> adds <c>{T's assembly}.*</c>. Added to by every
-    /// call; nothing is traced until something is included.</summary>
-    public IList<string> Include { get; } = [];
-
-    /// <summary>What isn't traced, even when included: patterns matched like
-    /// <see cref="Include"/> against the interface (<c>MyApp.Orders.IOrderCache</c>) or one of its
-    /// methods (<c>MyApp.Orders.IOrderService.Ping</c>).</summary>
+    /// <summary>What isn't traced: patterns matched, ignoring case, against an interface's full
+    /// name (<c>MyApp.Orders.IOrderCache</c>), which leaves it out of
+    /// <c>AddAssemblyTracing&lt;T&gt;()</c>, or a method's (<c>MyApp.Orders.IOrderService.Ping</c>,
+    /// <c>*.Ping</c>), which is never traced. <c>*</c> matches anything. Added to by every call.</summary>
     public IList<string> Exclude { get; } = [];
 
     /// <summary>Record each call's arguments, as <c>code.argument.&lt;name&gt;</c> (default

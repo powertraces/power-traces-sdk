@@ -96,7 +96,7 @@ app.MapPowerTraces();      // maps the dashboard and the collector, whichever we
 | `.AddExporter(o => ...)` | `PowerTraces` | Writes this app's traces and logs to the stores. It joins the app's OpenTelemetry setup by itself: no `AddPowerTracesXxxExporter` inside `WithTracing`/`WithLogging`. |
 | `.AddBodyCapture()`, `.AddHeaderCapture()`, `.AddUserCapture()` | `PowerTraces.AspNetCore` | Record request and response bodies, headers and the signed-in user's claims on spans, for requests the app receives and calls it makes (see its [README](src/PowerTraces.AspNetCore)). |
 | `.AddSourceSnapshots(o => ...)` | `PowerTraces` | Adds the code around each line to every exception the app records, whatever the spans are sent with (see [Exceptions with source snapshots](#exceptions-with-source-snapshots)). |
-| `.AddServiceTracing<T>()`, `.AddServiceTracing(o => ...)` | `PowerTraces` | A span for every call to the app's own services, through their interfaces (see [Tracing your own services](#tracing-your-own-services)). |
+| `.AddServiceTracing<T>()`, `.AddAssemblyTracing<T>()` | `PowerTraces` | A span for every call to one service, or to every service of an assembly, through their interfaces (see [Tracing your own services](#tracing-your-own-services)). |
 | `.AddDashboard(o => ...)` | `PowerTraces.Dashboard` | The UI, over every store. |
 | `.AddCollector(o => ...)` | `PowerTraces.Collector` | An OTLP receiver writing to the stores. |
 | `app.MapPowerTraces()` | `PowerTraces.AspNetCore` (comes with the two above) | Serves the dashboard and the collector. |
@@ -159,7 +159,7 @@ Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeader
 | `Schema` | The schema for every store (a collection-name prefix on MongoDB). Default `powertraces`. |
 | `Exporter` | `PowerTracesExporterOptions`: `Stores` (which stores this app writes to; default all), `ExcludePaths`, `CommandTimeoutSeconds`, `CaptureSourceSnapshots`, `SourceSnapshotLines`, `SourceSnapshotFrames`. |
 | `SourceSnapshots` | `PowerTracesSourceSnapshotOptions`, used by `.AddSourceSnapshots()`: `Lines` (default 5, at most 50), `Frames` (default 3, at most 20). |
-| `ServiceTracing` | `PowerTracesServiceTracingOptions`, used by `.AddServiceTracing()`: `Include`, `Exclude`, `RecordArguments`, `HiddenArguments`, `UseDefaultHiddenArguments`, `MaxArgumentLength`. |
+| `ServiceTracing` | `PowerTracesServiceTracingOptions`, used by `.AddServiceTracing<T>()` and `.AddAssemblyTracing<T>()`: `Exclude`, `RecordArguments`, `HiddenArguments`, `UseDefaultHiddenArguments`, `MaxArgumentLength`. |
 | `BodyCapture`, `HeaderCapture`, `UserCapture` | Used by `.AddBodyCapture()`, `.AddHeaderCapture()` and `.AddUserCapture()` (see the [PowerTraces.AspNetCore README](src/PowerTraces.AspNetCore)). |
 | `Dashboard` | `Prefix` (default `/otel`), `Hosts`, `Ui` (`Title`, `Subtitle`, `RetentionSweepInterval`; `null` turns the sweep off in this app), `Security` (`Users`, `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`). |
 | `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `SupportedProviders`, `Stores`, `ApiKeys`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
@@ -372,11 +372,12 @@ tracing.AddPowerTracesMsSqlExporter(connectionString, o =>
 
 ## Tracing your own services
 
-`.AddServiceTracing()` records a span for every call the app makes to its own services through
-their interfaces, so a trace shows what happened inside a request, not only the request and its
-database and HTTP calls. Nothing in the services changes: each included interface's registration
-is wrapped, and the interface then resolves to a proxy that starts a span, calls the real service
-and ends the span when the call does (for a `Task` or `ValueTask`, when it completes).
+`.AddServiceTracing<T>()` and `.AddAssemblyTracing<T>()` record a span for every call the app makes
+to its own services through their interfaces, so a trace shows what happened inside a request, not
+only the request and its database and HTTP calls. Nothing in the services changes: each traced
+interface's registration is wrapped, and the interface then resolves to a proxy that starts a
+span, calls the real service and ends the span when the call does (for a `Task` or `ValueTask`,
+when it completes). What is traced is chosen by type only.
 
 ```csharp
 builder.Services.AddScoped<IOrderService, OrderService>();
@@ -384,39 +385,44 @@ builder.Services.AddScoped<IPaymentService, PaymentService>();
 // ...register the services first, then:
 
 builder.Services.AddPowerTraces(builder.Configuration)
-    .AddServiceTracing<OrderService>()      // OrderService's assembly, MyApp.Orders → "MyApp.Orders.*"
-    .AddServiceTracing<PaymentService>()    // and MyApp.Payments → "MyApp.Payments.*"
-    .AddServiceTracing(o =>
+    .AddAssemblyTracing<OrderService>()      // every service of OrderService's assembly
+    .AddServiceTracing<IPaymentService>()    // one service, by its interface...
+    .AddServiceTracing<ShippingService>(o => // ...or by its class
     {
-        o.Include.Add("MyApp.Shipping.*");          // by pattern
-        o.Exclude.Add("MyApp.Orders.IOrderCache");  // an interface...
-        o.Exclude.Add("*.Ping");                    // ...or methods
+        o.Exclude.Add("MyApp.Orders.IOrderCache");  // an interface, left out of AddAssemblyTracing
+        o.Exclude.Add("*.Ping");                    // methods, never traced
         o.RecordArguments = true;                   // off by default
         o.HiddenArguments.Add("nationalId");
     });
 ```
 
-- **Calling it again adds to it.** `AddServiceTracing<T>()` adds `{T's assembly}.*` to `Include`;
-  every call's `Include` and `Exclude` patterns add up, the other settings are the last call's, and
-  no service is ever wrapped twice.
-- **Patterns** match the interface's full name and its assembly's name, ignoring case. `*` matches
-  anything, and `MyApp.Orders.*` also matches the assembly `MyApp.Orders` itself.
+- **`AddServiceTracing<T>()`** traces one service. `T` is either an interface, traced whatever class
+  is registered for it, or a class, traced through every interface it's registered as.
+- **`AddAssemblyTracing<T>()`** traces every service of `T`'s assembly: each interface declared in
+  it, and each interface a class in it is registered as.
+- **Call them as often as needed.** Each call adds to what is traced, and no service is ever wrapped
+  twice. The settings are shared: read once from `PowerTraces:ServiceTracing`, then each call's
+  `configure` changes what it sets, so a later call without one keeps them.
 - **Spans** are named `{Interface}.{Method}` (`IOrderService.PlaceAsync`), with
   `code.function.name` holding the full name, and are children of the span the call is made in.
   A call that throws, or a task that faults, marks the span as an error and records the exception,
   with source snapshots when `.AddSourceSnapshots()` is on. A canceled task marks it as canceled.
+- **`Exclude`** takes patterns matched, ignoring case, against an interface's full name or a
+  method's (`MyApp.Orders.IOrderService.Ping`); `*` matches anything.
 - **Arguments**, with `RecordArguments`, are recorded as `code.argument.<name>`: simple values as
   they are and objects as JSON, cut at `MaxArgumentLength` (1024). Values of arguments and fields
   named like `password`, `token`, `apiKey` or `cardNumber` (`DefaultHiddenArguments`, plus
   `HiddenArguments`) are replaced with `***`.
-- **Call it after registering the services.** Services are wrapped when it's called; an included
-  interface registered later isn't traced, and is reported at startup. Only interfaces are traced:
-  not classes registered as themselves, open generics (`IRepository<>`; register the closed types to
-  trace them) or keyed services. Property accessors and `Dispose` pass through untraced.
+- **Call them after registering the services.** Services are wrapped when they're called; a traced
+  interface registered later isn't traced, and is reported at startup, as is a class given to
+  `AddServiceTracing<T>()` that isn't registered through an interface. Only interfaces are
+  traced: not classes registered as themselves or through a factory, open generics
+  (`IRepository<>`; register the closed types to trace them) or keyed services. Property accessors
+  and `Dispose` pass through untraced.
 - The spans come from the `PowerTraces.Services` `ActivitySource`, added to the app's
   OpenTelemetry setup by itself.
 
-> **Note:** a span costs a little for every call, so include the services that do real work
+> **Note:** a span costs a little for every call, so trace the services that do real work
 > (handlers, application services, repositories) rather than every small helper, and use `Exclude`
 > for chatty interfaces.
 

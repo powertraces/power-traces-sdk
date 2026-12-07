@@ -43,9 +43,10 @@ an app that sends its telemetry over OTLP to PowerTraces.Collector gets them too
 
 ## Tracing your own services
 
-`.AddServiceTracing<T>()` on `AddPowerTraces(...)` records a span for every call to the services
-in `T`'s assembly, through their interfaces (`IOrderService.PlaceAsync`), with failures and,
-optionally, arguments. Call it once per assembly, after registering the services; see the
+`.AddServiceTracing<T>()` (one service, by its interface or class) and `.AddAssemblyTracing<T>()`
+(every service of `T`'s assembly) on `AddPowerTraces(...)` record a span for every call through the
+services' interfaces (`IOrderService.PlaceAsync`), with failures and, optionally, arguments. Call
+them as often as needed, after registering the services; see the
 [main README](https://github.com/powertraces/power-traces-sdk#tracing-your-own-services).
 
 ## Extending to another database
