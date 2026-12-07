@@ -32,7 +32,7 @@
 ## Compatibility
 
 - Keep each package's target frameworks: the base and database packages `netstandard2.1;net8.0`,
-  the dashboard and PowerTraces.AspNetCore `net6.0`–`net10.0`, the collector `net8.0`–`net10.0`.
+  the dashboard and PowerTraces.AspNetCore `net6.0`–`net11.0`, the collector `net8.0`–`net11.0`.
   Code that needs a newer API goes behind `#if` or a shim in `src/Shared/Compat.cs`.
 - Don't break public APIs or configuration keys without a reason. When a break is needed, list it
   under "Breaking changes" so the version can be bumped to match.

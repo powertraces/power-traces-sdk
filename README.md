@@ -42,8 +42,8 @@ install instructions and a quick-start snippet.
 | Package | Target frameworks | Runs on |
 |---|---|---|
 | `PowerTraces` and every provider package | `netstandard2.1`, `net8.0` | .NET 5 and later (plus .NET Core 3.x, Mono, Unity — anything that implements .NET Standard 2.1) |
-| `PowerTraces.Dashboard`, `PowerTraces.AspNetCore` | `net6.0`, `net7.0`, `net8.0`, `net9.0`, `net10.0` | ASP.NET Core 6 and later |
-| `PowerTraces.Collector` | `net8.0`, `net9.0`, `net10.0` | ASP.NET Core 8 and later (the gRPC server's minimum) |
+| `PowerTraces.Dashboard`, `PowerTraces.AspNetCore` | `net6.0`, `net7.0`, `net8.0`, `net9.0`, `net10.0`, `net11.0` | ASP.NET Core 6 and later |
+| `PowerTraces.Collector` | `net8.0`, `net9.0`, `net10.0`, `net11.0` | ASP.NET Core 8 and later (the gRPC server's minimum) |
 
 Apps on .NET 8 or later get the `net8.0` build, which uses the framework's own APIs; older runtimes
 get the `netstandard2.1` build, which has small built-in fallbacks for the APIs they lack. The
@@ -521,7 +521,8 @@ samples/
 
 ## Building
 
-Requires the **.NET 10 SDK** (the code uses C# 14 for every target, including the older ones). It
+Requires the **.NET 11 SDK** (it builds the `net11.0` targets; the code uses C# 14 for every target,
+including the older ones). It
 builds every target framework above; the reference packs for the older ones are downloaded from
 NuGet automatically, so no older SDKs need to be installed.
 

@@ -26,7 +26,7 @@
     <!-- The packages target frameworks as old as netstandard2.1 (C# 8 by default), but the code is
          written in current C#. Language features compile down to plain IL; the few that need
          helper attributes on older frameworks get them from PolySharp below. Building therefore
-         needs the .NET 10 SDK or later, whatever framework the package targets. -->
+         needs the .NET 11 SDK or later (the net11.0 builds need it), whatever framework the package targets. -->
     <LangVersion>14</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
