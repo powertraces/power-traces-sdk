@@ -13,7 +13,7 @@ collector process.
   in-process exporter.
 - **API keys** and an **IP allow-list** decide who may send.
 
-Runs on ASP.NET Core 8 and later (`net8.0`, `net9.0` and `net10.0` builds).
+Runs on ASP.NET Core 8 and later (`net8.0` through `net11.0` builds).
 
 ## Install
 

@@ -15,7 +15,7 @@ packages registered. Install the one(s) you use:
 | [`PowerTraces.MySQL`](https://www.nuget.org/packages/PowerTraces.MySQL) | `.AddMySql()` |
 | [`PowerTraces.Sqlite`](https://www.nuget.org/packages/PowerTraces.Sqlite) | `.AddSqlite()` |
 
-Runs on ASP.NET Core 6 and later (`net6.0` through `net10.0` builds).
+Runs on ASP.NET Core 6 and later (`net6.0` through `net11.0` builds).
 
 ## Install
 
