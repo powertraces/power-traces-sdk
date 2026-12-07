@@ -94,6 +94,7 @@ app.MapPowerTraces();      // maps the dashboard and the collector, whichever we
 | `AddPowerTraces(configuration)` | `PowerTraces` | The builder. Reads the `PowerTraces` section. |
 | `.AddSqlServer()`, `.AddPostgreSql()`, `.AddMySql()`, `.AddMongoDb()`, `.AddSqlite()` | that database's package | The stores of that kind, from configuration, or one in code: `.AddSqlServer("Main", connectionString)`. |
 | `.AddExporter(o => ...)` | `PowerTraces` | Writes this app's traces and logs to the stores. It joins the app's OpenTelemetry setup by itself: no `AddPowerTracesXxxExporter` inside `WithTracing`/`WithLogging`. |
+| `.AddSourceSnapshots(o => ...)` | `PowerTraces` | Adds the code around each line to every exception the app records, whatever the spans are sent with (see [Exceptions with source snapshots](#exceptions-with-source-snapshots)). |
 | `.AddDashboard(o => ...)` | `PowerTraces.Dashboard` | The UI, over every store. |
 | `.AddCollector(o => ...)` | `PowerTraces.Collector` | An OTLP receiver writing to the stores. |
 | `app.MapPowerTraces()` | `PowerTraces.AspNetCore` (comes with the two above) | Serves the dashboard and the collector. |
@@ -126,6 +127,7 @@ Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeader
       "CommandTimeoutSeconds": 30,
       "CaptureSourceSnapshots": false
     },
+    "SourceSnapshots": { "Lines": 5, "Frames": 3 },
     "Dashboard": {
       "Prefix": "/otel",
       "Hosts": [ "*:5000" ],
@@ -151,6 +153,7 @@ Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeader
 | `ConnectionString` | With a single database, instead of `Stores`: `"PowerTraces": { "ConnectionString": "..." }` and `.AddSqlServer()` registers one store. `ConnectionStrings:PowerTraces` works too. SQLite without either uses a local `powertraces.db`. |
 | `Schema` | The schema for every store (a collection-name prefix on MongoDB). Default `powertraces`. |
 | `Exporter` | `PowerTracesExporterOptions`: `Stores` (which stores this app writes to; default all), `ExcludePaths`, `CommandTimeoutSeconds`, `CaptureSourceSnapshots`, `SourceSnapshotLines`, `SourceSnapshotFrames`. |
+| `SourceSnapshots` | `PowerTracesSourceSnapshotOptions`, used by `.AddSourceSnapshots()`: `Lines` (default 5, at most 50), `Frames` (default 3, at most 20). |
 | `Dashboard` | `Prefix` (default `/otel`), `Hosts`, `Ui` (`Title`, `Subtitle`, `RetentionSweepInterval`; `null` turns the sweep off in this app), `Security` (`Users`, `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`). |
 | `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `SupportedProviders`, `Stores`, `ApiKeys`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
 
@@ -176,6 +179,7 @@ Things to know:
     unquoted `;` inside the password. The message says which, and never repeats the string itself;
   - a name in `Exporter:Stores` or `Collector:Stores` that isn't a store;
   - an invalid `ExcludePaths` pattern;
+  - a `SourceSnapshots` value out of range (it's brought back into range);
   - `WithCollector(...)` without `.AddCollector()`.
 
   A store that can't be reached while the app runs (the database is down, a wrong password) is
@@ -317,9 +321,33 @@ To get snapshots in production, where source files usually aren't deployed, embe
 Without either, the frames are still recorded, just without code.
 
 To add snapshots to exceptions that other code records (ASP.NET Core or HttpClient
-instrumentation, OpenTelemetry's own `RecordException`), turn on `CaptureSourceSnapshots`. The
-exporter then reads the frames from each `exception.stacktrace` and attaches the code in the same
-way:
+instrumentation, OpenTelemetry's own `Activity.AddException` and `RecordException`), add
+`.AddSourceSnapshots()`:
+
+```csharp
+builder.Services.AddPowerTraces(builder.Configuration)
+    .AddSourceSnapshots(o => { o.Lines = 5; o.Frames = 3; });   // or PowerTraces:SourceSnapshots
+```
+
+It runs in the app, while the exception is recorded, so it works whatever the spans are sent with:
+`.AddExporter()`, or OTLP to [PowerTraces.Collector](src/PowerTraces.Collector), which can't read
+the sending app's source itself. An app that only sends over OTLP needs nothing but the
+`PowerTraces` package for this, and for `RecordExceptionWithSource`; no database package. Without
+`AddPowerTraces(...)`, add it to the tracer:
+
+```csharp
+builder.Services.AddOpenTelemetry().WithTracing(t => t
+    .AddAspNetCoreInstrumentation(o => o.RecordException = true)
+    .AddPowerTracesSourceSnapshots(o => o.Lines = 5)
+    .AddOtlpExporter());
+```
+
+It applies to the whole process, and calling it again only changes the settings. It sees the real
+exception, so inner exceptions get their frames and code too. An event added directly
+(`new ActivityEvent("exception")`) doesn't go through `AddException` and isn't changed.
+
+With the exporter, `CaptureSourceSnapshots` does the same from the `exception.stacktrace` text, for
+exceptions that arrive without `exception.details`, such as those events added directly:
 
 ```csharp
 tracing.AddPowerTracesMsSqlExporter(connectionString, o =>

@@ -189,6 +189,12 @@ Exactly what the in-process exporter stores: the same attribute, event and link 
 their trace and span ids, so the dashboard links them to their trace. A log's body is stored as
 text: structured bodies as JSON.
 
+The collector can't read the sending apps' source, so it can't add source snapshots to exceptions
+itself. Snapshots that a sending app recorded (`RecordExceptionWithSource`, or any exception once
+the app calls `.AddSourceSnapshots()` or `AddPowerTracesSourceSnapshots()`) arrive in
+`exception.details` and are stored as they are. The sending app needs only the `PowerTraces`
+package for that, next to its OTLP exporter.
+
 The OTLP definitions are the official ones (open-telemetry/opentelemetry-proto v1.11.0,
 Apache-2.0; the license ships in the package as `opentelemetry-proto-LICENSE.txt`).
 
