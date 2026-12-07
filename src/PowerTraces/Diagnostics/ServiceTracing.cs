@@ -25,6 +25,10 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
     private readonly List<Regex> _exclude = [];
     private readonly HashSet<string> _excludePatterns = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<ServiceDescriptor> _wrapped = [];
+
+    /// <summary>Each wrapped registration's original and the keyed copy made of it, so
+    /// <see cref="UseExternalInterception"/> can put them back.</summary>
+    private readonly Dictionary<ServiceDescriptor, (ServiceDescriptor Original, ServiceDescriptor Keyed)> _originals = [];
     private readonly HashSet<Type> _reportedOpenGenerics = [];
 
     /// <summary>Interfaces from <c>AddServiceTracing&lt;IService&gt;()</c>.</summary>
@@ -40,6 +44,14 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
     /// <summary>Which of <see cref="_services"/> and <see cref="_implementations"/> have had a
     /// registration wrapped.</summary>
     private readonly HashSet<Type> _found = [];
+
+    /// <summary>Set by an integration that intercepts calls itself (PowerTraces.Abp): nothing is
+    /// wrapped here, and the integration asks <see cref="TracedBy(Type, Type?, bool)"/> what to trace.</summary>
+    public bool External { get; private set; }
+
+    /// <summary>Whether the first <c>AddServiceTracing</c>/<c>AddAssemblyTracing</c> has read the
+    /// configuration and registered the startup check and the <c>ActivitySource</c>.</summary>
+    public bool SetUp { get; set; }
 
     /// <summary>The settings every call shares and changes.</summary>
     public PowerTracesServiceTracingOptions Options { get; } = new();
@@ -114,9 +126,45 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
         Wrap();
     }
 
+    /// <summary>Hands tracing to an integration that intercepts calls itself, putting back any
+    /// registration wrapped so far.</summary>
+    public void UseExternalInterception()
+    {
+        External = true;
+        foreach (var (replacement, (original, keyed)) in _originals)
+        {
+            var index = services.IndexOf(replacement);
+            if (index >= 0)
+            {
+                services[index] = original;
+            }
+
+            services.Remove(keyed);
+        }
+
+        _originals.Clear();
+        _wrapped.Clear();
+        _found.Clear();
+    }
+
+    /// <summary>Notes that a registration for <paramref name="reason"/> (from
+    /// <see cref="TracedBy(Type, Type?, bool)"/>) is traced.</summary>
+    public void MarkFound(Type reason)
+    {
+        lock (_found)
+        {
+            _found.Add(reason);
+        }
+    }
+
     /// <summary>Wraps every registration of a traced interface that isn't wrapped yet.</summary>
     private void Wrap()
     {
+        if (External)
+        {
+            return;
+        }
+
         for (var i = 0; i < services.Count; i++)
         {
             var descriptor = services[i];
@@ -142,19 +190,21 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
             // resolves to a proxy around it.
             var key = new object();
             var serviceType = descriptor.ServiceType;
-            services.Add(Keyed(descriptor, key));
+            var keyed = Keyed(descriptor, key);
+            services.Add(keyed);
             var replacement = new ServiceDescriptor(
                 serviceType,
                 provider => ServiceTracingProxy.Create(serviceType, provider.GetRequiredKeyedService(serviceType, key), this),
                 descriptor.Lifetime);
             services[i] = replacement;
             _wrapped.Add(replacement);
+            _originals[replacement] = (descriptor, keyed);
             _found.Add(reason);
         }
     }
 
     /// <summary>Traced interfaces registered after the last call, which therefore aren't traced.</summary>
-    public List<Type> Missed() =>
+    public List<Type> Missed() => External ? [] :
         services
             .Where(d => !d.IsKeyedService && !_wrapped.Contains(d) && !d.ServiceType.IsGenericTypeDefinition && TracedBy(d) is not null)
             .Select(d => d.ServiceType)
@@ -165,7 +215,7 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
     /// wrapped for.</summary>
     public List<Type> NotFound()
     {
-        var pending = services
+        var pending = External ? [] : services
             .Where(d => !d.IsKeyedService && !_wrapped.Contains(d))
             .Select(TracedBy)
             .ToList();
@@ -174,10 +224,16 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
 
     /// <summary>Why <paramref name="descriptor"/> is traced: the interface or class it was named
     /// by, or the assembly's marker (<see cref="Assembly"/>); <see langword="null"/> when it isn't.</summary>
-    private Type? TracedBy(ServiceDescriptor descriptor)
+    private Type? TracedBy(ServiceDescriptor descriptor) =>
+        TracedBy(descriptor.ServiceType, descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType(), classes: false);
+
+    /// <summary>Why a registration of <paramref name="type"/>, made with
+    /// <paramref name="implementation"/>, is traced: the interface or class it was named by, or
+    /// <see cref="Assembly"/> for a whole assembly; <see langword="null"/> when it isn't.
+    /// <paramref name="classes"/>: whether a class registered as itself can be traced.</summary>
+    public Type? TracedBy(Type type, Type? implementation, bool classes)
     {
-        var type = descriptor.ServiceType;
-        if (!type.IsInterface)
+        if (!type.IsInterface && !classes)
         {
             return null;
         }
@@ -187,7 +243,6 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
             return type;
         }
 
-        var implementation = descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType();
         if (implementation is not null && _implementations.Contains(implementation))
         {
             return implementation;
@@ -253,8 +308,10 @@ internal sealed class ServiceTracingCheck(ServiceTracingState state, PowerTraces
         {
             problems.Report("ServiceTracing", PowerTracesProblemSeverity.Warning,
                 $"AddServiceTracing<T>(): {string.Join(", ", notFound.Select(t => ServiceTracingState.Name(t)))} " +
-                $"{(notFound.Count == 1 ? "isn't" : "aren't")} registered as an interface's service (with AddScoped<IService, Service>() or similar), " +
-                "so nothing is traced for it. A class registered as itself, or through a factory, can't be traced.");
+                (state.External
+                    ? $"{(notFound.Count == 1 ? "isn't" : "aren't")} registered by ABP's conventions (ITransientDependency, an application service, ...), so nothing is traced for it."
+                    : $"{(notFound.Count == 1 ? "isn't" : "aren't")} registered as an interface's service (with AddScoped<IService, Service>() or similar), " +
+                      "so nothing is traced for it. A class registered as itself, or through a factory, can't be traced."));
         }
 
         if (missed.Count > 0)
@@ -330,23 +387,8 @@ internal class ServiceTracingProxy : DispatchProxy
             return null;
         }
 
-        // Property accessors, events and disposal pass straight through, untraced.
-        if (targetMethod.IsSpecialName || targetMethod.Name is nameof(IDisposable.Dispose) or nameof(IAsyncDisposable.DisposeAsync)
-            && targetMethod.GetParameters().Length == 0)
-        {
-            return Call(targetMethod, args);
-        }
-
-        var settings = _state.Settings;
-        var interfaceName = ServiceTracingState.Name(_interface);
-        var methodName = $"{interfaceName}.{targetMethod.Name}";
-        if (settings.Exclude.Any(p => p.IsMatch(methodName)))
-        {
-            return Call(targetMethod, args);
-        }
-
         var parent = Activity.Current;
-        var activity = ServiceTracingState.Source.StartActivity($"{ServiceTracingState.Name(_interface, full: false)}.{targetMethod.Name}", ActivityKind.Internal);
+        var activity = StartCall(_state.Settings, _interface, targetMethod, args);
         if (activity is null)
         {
             return Call(targetMethod, args);
@@ -355,15 +397,6 @@ internal class ServiceTracingProxy : DispatchProxy
         object? result;
         try
         {
-            if (activity.IsAllDataRequested)
-            {
-                activity.SetTag("code.function.name", methodName);
-                if (settings.RecordArguments && args is not null)
-                {
-                    RecordArguments(activity, targetMethod.GetParameters(), args, settings);
-                }
-            }
-
             result = Call(targetMethod, args);
         }
         catch (Exception ex)
@@ -395,6 +428,38 @@ internal class ServiceTracingProxy : DispatchProxy
         }
     }
 
+    /// <summary>Starts the span for a call to <paramref name="method"/> on a service known as
+    /// <paramref name="type"/> (its interface, or its class): <c>{Type}.{Method}</c>, current until
+    /// the caller puts its own back. <see langword="null"/> when the call isn't traced: a property
+    /// accessor, <c>Dispose</c>, excluded, or not sampled.</summary>
+    internal static Activity? StartCall(ServiceTracingSettings settings, Type type, MethodInfo method, object?[]? args)
+    {
+        // Property accessors, events and disposal pass straight through, untraced.
+        if (method.IsSpecialName || method.Name is nameof(IDisposable.Dispose) or nameof(IAsyncDisposable.DisposeAsync)
+            && method.GetParameters().Length == 0)
+        {
+            return null;
+        }
+
+        var methodName = $"{ServiceTracingState.Name(type)}.{method.Name}";
+        if (settings.Exclude.Any(p => p.IsMatch(methodName)))
+        {
+            return null;
+        }
+
+        var activity = ServiceTracingState.Source.StartActivity($"{ServiceTracingState.Name(type, full: false)}.{method.Name}", ActivityKind.Internal);
+        if (activity is { IsAllDataRequested: true })
+        {
+            activity.SetTag("code.function.name", methodName);
+            if (settings.RecordArguments && args is not null)
+            {
+                RecordArguments(activity, method.GetParameters(), args, settings);
+            }
+        }
+
+        return activity;
+    }
+
     private object? Call(MethodInfo method, object?[]? args)
     {
         try
@@ -408,7 +473,8 @@ internal class ServiceTracingProxy : DispatchProxy
         }
     }
 
-    private static void Finish(Activity activity, Task task)
+    /// <summary>Marks the span by how <paramref name="task"/> ended, and ends it.</summary>
+    internal static void Finish(Activity activity, Task task)
     {
         if (task.IsFaulted && task.Exception is { } aggregate)
         {
@@ -423,7 +489,8 @@ internal class ServiceTracingProxy : DispatchProxy
         activity.Dispose();
     }
 
-    private static void Fail(Activity activity, Exception exception)
+    /// <summary>Marks the span as failed with <paramref name="exception"/>, and records it.</summary>
+    internal static void Fail(Activity activity, Exception exception)
     {
         activity.SetTag("error.type", exception.GetType().FullName);
         activity.SetStatus(ActivityStatusCode.Error, exception.Message);
