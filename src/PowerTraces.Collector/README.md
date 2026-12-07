@@ -106,8 +106,13 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 })
 ```
 
-- **`ApiKeys`:** each request must carry one of them, as `x-api-key: <key>` or
-  `Authorization: Bearer <key>`. On the sending side:
+- **API keys:** an admin creates and revokes them on the dashboard's **API keys** page (see the
+  [dashboard README](../PowerTraces.Dashboard#users-and-api-keys)); they're kept in the database,
+  so there's nothing to configure. Keys in `ApiKeys` in the settings work too. Once there's a key
+  of either kind, each request must carry one, as `x-api-key: <key>` or
+  `Authorization: Bearer <key>`; with none at all, anyone who can reach the collector may send. A
+  key added or revoked on the dashboard counts within 30 seconds (at once when the dashboard runs
+  in the same app). On the sending side:
   `OTEL_EXPORTER_OTLP_HEADERS=x-api-key=<key>`. Without one, the collector answers HTTP 401 or gRPC
   `UNAUTHENTICATED`.
 - **`AllowedNetworks`:** single addresses or CIDR ranges. Other senders get HTTP 403 or gRPC
@@ -127,7 +132,8 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 | `EnableGrpc` / `EnableHttp` | `true` | Which OTLP transports to serve. |
 | `Hosts` | any | Hosts and ports the collector answers on, e.g. `*:4317` and `*:4318`. |
 | `HttpPrefix` | none | Path in front of `/v1/traces` and `/v1/logs`, e.g. `"/otlp"`. gRPC paths are fixed. |
-| `ApiKeys` | none | Keys senders must present. Empty: no key needed. |
+| `ApiKeys` | none | Keys from the settings that senders may present, besides the keys admins add on the dashboard. With neither: no key needed. |
+| `ApiKeyStore` | the first store | Store whose Settings table holds the keys added on the dashboard; match the dashboard's `Security:AccountStore`. |
 | `AllowedNetworks` | any | Addresses and CIDR ranges allowed to send. |
 | `StoreHeader` | `x-powertraces-store` | Header a sender uses to pick stores; `null` turns it off. |
 | `MaxRequestBytes` | 8 MB | Largest request, after decompression. |

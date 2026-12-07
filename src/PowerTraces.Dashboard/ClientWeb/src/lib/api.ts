@@ -46,7 +46,7 @@ export const setApiSource = (slug: string | null) => {
 
 api.interceptors.request.use((config) => {
   const url = config.url ?? ""
-  if (sourceSlug && url.startsWith("api/") && !url.startsWith("api/auth/") && !url.startsWith("api/sources") && !url.startsWith("api/problems")) {
+  if (sourceSlug && url.startsWith("api/") && !url.startsWith("api/auth/") && !url.startsWith("api/sources") && !url.startsWith("api/problems") && !url.startsWith("api/admin/")) {
     config.url = `api/src/${encodeURIComponent(sourceSlug)}/${url.slice("api/".length)}`
   }
   return config
@@ -55,12 +55,63 @@ api.interceptors.request.use((config) => {
 export interface Session {
   username: string
   expiresAt: string
+  /** An admin account from the app's settings: may manage users and API keys. */
+  isAdmin: boolean
+  /** A user added on the dashboard, who sets their own password here. */
+  canChangePassword: boolean
+  /** An admin, and a store keeps the users and API keys. */
+  canManageAccounts: boolean
+  /** Why users and API keys can't be managed, for admins. */
+  accountsProblem: string | null
 }
 
 export const getSession = () => api.get<Session>("api/auth/session").then((r) => r.data)
-export const login = (username: string, password: string) =>
-  api.post<Session>("api/auth/login", { username, password }).then((r) => r.data)
+export const login = (username: string, password: string) => api.post("api/auth/login", { username, password }).then(() => getSession())
 export const logout = () => api.post("api/auth/logout")
+export const changeOwnPassword = (currentPassword: string, newPassword: string) =>
+  api.post("api/auth/password", { currentPassword, newPassword }).then(() => undefined)
+
+/** The server's reason for a refused request, when it gave one. */
+export const errorMessage = (error: unknown, fallback = "Something went wrong. Try again.") => {
+  const data = (error as { response?: { data?: { error?: string } } })?.response?.data
+  return typeof data?.error === "string" ? data.error : fallback
+}
+
+export interface DashboardUser {
+  username: string
+  createdAt: string
+  createdBy: string | null
+}
+
+export interface UsersList {
+  /** The admin accounts from the app's settings (managed there, not here). */
+  admins: string[]
+  users: DashboardUser[]
+}
+
+export const getUsers = (opts?: RequestOptions) => api.get<UsersList>("api/admin/users", { signal: opts?.signal }).then((r) => r.data)
+export const createUser = (username: string, password: string) => api.post("api/admin/users", { username, password })
+export const setUserPassword = (username: string, password: string) => api.put(`api/admin/users/${encodeURIComponent(username)}/password`, { password })
+export const deleteUser = (username: string) => api.delete(`api/admin/users/${encodeURIComponent(username)}`)
+
+export interface ApiKey {
+  id: string
+  name: string
+  /** The key's first characters, to tell keys apart. */
+  prefix: string
+  createdAt: string
+  createdBy: string | null
+}
+
+export interface CreatedApiKey {
+  key: ApiKey
+  /** The whole key: shown once, never stored. */
+  secret: string
+}
+
+export const getApiKeys = (opts?: RequestOptions) => api.get<ApiKey[]>("api/admin/api-keys", { signal: opts?.signal }).then((r) => r.data)
+export const createApiKey = (name: string) => api.post<CreatedApiKey>("api/admin/api-keys", { name }).then((r) => r.data)
+export const deleteApiKey = (id: string) => api.delete(`api/admin/api-keys/${id}`)
 
 /** Every read takes React Query's abort signal (functions passed directly as `queryFn` receive it
  * through the query context, which has a `signal` property). When a query is superseded — a new

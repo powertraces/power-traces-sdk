@@ -332,7 +332,7 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
         }
 
         IEndpointRouteBuilder ApiFor(string path, DashboardDataSource? source) =>
-            group.MapGroup(path).AddEndpointFilter(DashboardFilter.Create(security.CheckToken)).AddEndpointFilter(async (ctx, next) =>
+            group.MapGroup(path).AddEndpointFilter(DashboardFilter.CreateAsync(security.CheckTokenAsync)).AddEndpointFilter(async (ctx, next) =>
             {
                 if (source is null)
                 {
@@ -373,7 +373,7 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
         }
 
         IEndpointRouteBuilder ApiFor(string path, DashboardDataSource? source) =>
-            RouteGroupCompat.Create(group, path).AddFilter(DashboardFilter.Create(security.CheckToken)).AddFilter(async (context, next) =>
+            RouteGroupCompat.Create(group, path).AddFilter(DashboardFilter.CreateAsync(security.CheckTokenAsync)).AddFilter(async (context, next) =>
             {
                 if (source is null)
                 {
@@ -399,7 +399,9 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
 
         // Setup problems PowerTraces worked around instead of stopping the app; only for signed-in users.
         api.MapGet("/problems", () => Results.Ok(problems.All.Select(p => new { p.Part, Severity = p.Severity.ToString(), p.Message, p.At })));
+        security.UseAccounts(sources.Select(s => (s.Name, s.Store)), problems);
         security.MapAuthEndpoints(group, api);
+        security.MapAdminEndpoints(api);
 
         // The first store also answers on /api/..., as a single-store mount always has.
         if (sources.Count > 0)

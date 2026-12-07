@@ -77,20 +77,22 @@ database, one is enough — turn it off in the others:
 .AddDashboard(o =>
 {
     o.Security.AddUser("admin", builder.Configuration["Dashboard:AdminPassword"]!);
-    o.Security.AddUser("support", builder.Configuration["Dashboard:SupportPassword"]!);
     o.Security.SigningKey = builder.Configuration["Dashboard:SigningKey"]; // 32+ characters
     o.Security.TokenLifetime = TimeSpan.FromHours(8);                     // default
 })
 ```
 
-With accounts set, the dashboard shows a login page. A correct sign-in returns a signed JSON Web
+The accounts in the settings are the **admins**. Everyone else is added by an admin on the
+dashboard (see [Users and API keys](#users-and-api-keys) below), so the settings only need the
+admin account. With an admin set, the dashboard shows a login page. A correct sign-in returns a signed JSON Web
 Token (HS256) that the browser keeps in an `HttpOnly`, `SameSite=Strict` cookie scoped to the
 mount, so page scripts can't read it and other sites can't send it. The password crosses the
 network once, at sign-in, instead of on every request. Every API call checks the token; the page
 and its files load without one, since they hold no telemetry and the login form is part of them.
 
 - **Expiry and sign-out.** A token lasts `TokenLifetime` (at most 7 days). **Sign out** in the
-  sidebar revokes it at once. Removing an account from the configuration locks it out at once.
+  sidebar revokes it at once. Removing an admin from the configuration locks it out at once;
+  deleting a user on the dashboard, or setting their password, ends their sign-ins at once.
 - **Signing key.** Set `SigningKey` whenever the app runs on more than one server or people should
   stay signed in across restarts. Without it, each process picks a random key at startup.
 - **Too many wrong passwords.** After `MaxFailedLogins` failures (default 5) from one address, that
@@ -102,8 +104,32 @@ and its files load without one, since they hold no telemetry and the login form 
   `X-PowerTraces-Request` header, which forms and links on other sites can't add.
 - Serve the app over HTTPS: the cookie is marked `Secure` on HTTPS requests.
 
+### Users and API keys
+
+Admins see two more pages:
+
+- **Users.** Add the people who may sign in, set a new password for one, or delete one. Users see
+  everything on the dashboard (traces, logs, ignore rules, retention) but not these two pages. A
+  user changes their own password from the person icon next to **Sign out**. A user can't take
+  the name of an admin.
+- **API keys.** Create the keys apps present when they send telemetry to the
+  [collector](../PowerTraces.Collector), and revoke them. A new key is shown once, to copy; only
+  its first characters are kept in readable form.
+
+Both are kept in a store's Settings table, which every built-in database has, so nothing is added
+to the configuration and every server sharing the database sees the same users and keys (within
+30 seconds; at once on the server where the change was made). Passwords are stored as
+PBKDF2-SHA256 hashes with a random salt, API keys as SHA-256 hashes. With several stores, the first
+one keeps them; pick another with `Security.AccountStore = "<store name>"` (and the collector's
+`ApiKeyStore`, if it runs in another app).
+
+The API behind the pages, for admins only: `GET`/`POST api/admin/users`,
+`PUT api/admin/users/{name}/password`, `DELETE api/admin/users/{name}`, `GET`/`POST
+api/admin/api-keys` and `DELETE api/admin/api-keys/{id}`. A user's own password:
+`POST api/auth/password` with `{"currentPassword": "...", "newPassword": "..."}`.
+
 The older `MapPowerTracesDashboard(prefix, provider, username, password)` arguments still work and
-add one account. They give that account the login page above, not HTTP Basic Auth.
+add one admin account. They give that account the login page above, not HTTP Basic Auth.
 
 To use your organization's single sign-on (Entra ID, Okta, Keycloak, ADFS, Windows
 authentication) instead, leave the accounts unset and put the app's own policy on the dashboard:
@@ -160,7 +186,7 @@ app.UseForwardedHeaders();
       "Hosts": [ "*:5000" ],
       "Ui": { "Title": "Orders API", "Subtitle": "Production", "RetentionSweepInterval": "01:00:00" },
       "Security": {
-        "Users": { "admin": "", "support": "" },
+        "Users": { "admin": "" },
         "SigningKey": "",
         "TokenLifetime": "08:00:00",
         "AllowedNetworks": [ "10.20.0.0/16", "192.168.1.25" ],
@@ -175,7 +201,9 @@ app.UseForwardedHeaders();
 
 - **`Hosts`** keeps the dashboard to some hosts or ports, e.g. `"*:5000"`, when the app serves other
   things on other ports.
-- **`Security:Users`** left out means no login, and **`Security:AllowedNetworks`** left out
+- **`Security:Users`** holds only the admins (other users are added on the dashboard); left out,
+  there's no login. **`Security:AccountStore`** names the store that keeps the users and API keys
+  admins add (default: the first). And **`Security:AllowedNetworks`** left out
   accepts every address.
 - **Callbacks.** `.AddDashboard(o => ...)` still works alongside, for anything set in code; it runs
   after the configuration.
