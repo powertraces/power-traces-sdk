@@ -129,17 +129,30 @@ There are two ways to add it.
 `HiddenClaims` matches a claim's full type or its last part, ignoring case. It's empty by default,
 so every claim is recorded: hide what shouldn't be stored.
 
-**The claims your resolver returns:**
+**The claims your resolver returns:** a class implementing `IPowerTracesUserResolver`.
 
 ```csharp
-.AddUserCapture(context => context.User.Identity?.IsAuthenticated == true
-    ? [new Claim("sub", context.User.FindFirst("sub")!.Value), new Claim("tenant", TenantOf(context))]
-    : null)
+public sealed class TenantUserResolver(ITenantStore tenants) : IPowerTracesUserResolver
+{
+    public async ValueTask<IEnumerable<Claim>?> ResolveAsync(HttpContext context)
+    {
+        if (context.User.FindFirst("sub") is not { } sub) return null;
+        return [sub, new Claim("tenant", await tenants.NameOfAsync(sub.Value))];
+    }
+}
+
+.AddUserCapture<TenantUserResolver>()
 ```
 
-Everything it returns is recorded as it is; nothing is hidden, so the resolver decides what's
-stored. Return `null` or nothing to record no user. A resolver that throws records no user for that
-request; the problem is reported, and the request goes on.
+The resolver comes from the request's services, so it can take the app's own (a database context,
+a tenant lookup) in its constructor, and it can be async. It's registered as scoped unless you
+registered it yourself. Everything it returns is recorded as it is; nothing is hidden, so the
+resolver decides what's stored. Return `null` or nothing to record no user. A resolver that throws
+records no user for that request; the problem is reported, and the request goes on.
+
+> The older `.AddUserCapture(context => ...)` still works but is obsolete: a lambda there is easily
+> taken for the options overload, which makes IntelliSense and compiler errors confusing. Move the
+> lambda's body into a resolver class.
 
 ## License
 

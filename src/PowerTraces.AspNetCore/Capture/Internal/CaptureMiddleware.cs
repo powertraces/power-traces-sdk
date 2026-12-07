@@ -93,7 +93,7 @@ internal sealed class CaptureMiddleware(RequestDelegate next, CaptureState state
 
             if (user is not null)
             {
-                RecordUser(activity, context, user);
+                await RecordUserAsync(activity, context, user).ConfigureAwait(false);
             }
         }
     }
@@ -119,12 +119,12 @@ internal sealed class CaptureMiddleware(RequestDelegate next, CaptureState state
         }
     }
 
-    private void RecordUser(Activity activity, HttpContext context, Func<HttpContext, IEnumerable<Claim>?> resolve)
+    private async Task RecordUserAsync(Activity activity, HttpContext context, Func<HttpContext, ValueTask<IEnumerable<Claim>?>> resolve)
     {
         List<Claim>? claims;
         try
         {
-            claims = resolve(context)?.Where(c => c is not null).ToList();
+            claims = (await resolve(context).ConfigureAwait(false))?.Where(c => c is not null).ToList();
         }
         catch (Exception ex)
         {
