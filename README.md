@@ -94,6 +94,7 @@ app.MapPowerTraces();      // maps the dashboard and the collector, whichever we
 | `AddPowerTraces(configuration)` | `PowerTraces` | The builder. Reads the `PowerTraces` section. |
 | `.AddSqlServer()`, `.AddPostgreSql()`, `.AddMySql()`, `.AddMongoDb()`, `.AddSqlite()` | that database's package | The stores of that kind, from configuration, or one in code: `.AddSqlServer("Main", connectionString)`. |
 | `.AddExporter(o => ...)` | `PowerTraces` | Writes this app's traces and logs to the stores. It joins the app's OpenTelemetry setup by itself: no `AddPowerTracesXxxExporter` inside `WithTracing`/`WithLogging`. |
+| `.AddBodyCapture()`, `.AddHeaderCapture()`, `.AddUserCapture()` | `PowerTraces.AspNetCore` | Record request and response bodies, headers and the signed-in user on spans, for requests the app receives and calls it makes (see its [README](src/PowerTraces.AspNetCore)). |
 | `.AddSourceSnapshots(o => ...)` | `PowerTraces` | Adds the code around each line to every exception the app records, whatever the spans are sent with (see [Exceptions with source snapshots](#exceptions-with-source-snapshots)). |
 | `.AddDashboard(o => ...)` | `PowerTraces.Dashboard` | The UI, over every store. |
 | `.AddCollector(o => ...)` | `PowerTraces.Collector` | An OTLP receiver writing to the stores. |
@@ -128,6 +129,9 @@ Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeader
       "CaptureSourceSnapshots": false
     },
     "SourceSnapshots": { "Lines": 5, "Frames": 3 },
+    "BodyCapture": { "MaxBytes": 16384, "HiddenFields": [ "ssn" ], "ExcludePaths": [ "^/account/" ] },
+    "HeaderCapture": { "HiddenHeaders": [ "X-Signature" ] },
+    "UserCapture": { "CaptureEmail": false },
     "Dashboard": {
       "Prefix": "/otel",
       "Hosts": [ "*:5000" ],
@@ -154,6 +158,7 @@ Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeader
 | `Schema` | The schema for every store (a collection-name prefix on MongoDB). Default `powertraces`. |
 | `Exporter` | `PowerTracesExporterOptions`: `Stores` (which stores this app writes to; default all), `ExcludePaths`, `CommandTimeoutSeconds`, `CaptureSourceSnapshots`, `SourceSnapshotLines`, `SourceSnapshotFrames`. |
 | `SourceSnapshots` | `PowerTracesSourceSnapshotOptions`, used by `.AddSourceSnapshots()`: `Lines` (default 5, at most 50), `Frames` (default 3, at most 20). |
+| `BodyCapture`, `HeaderCapture`, `UserCapture` | Used by `.AddBodyCapture()`, `.AddHeaderCapture()` and `.AddUserCapture()` (see the [PowerTraces.AspNetCore README](src/PowerTraces.AspNetCore)). |
 | `Dashboard` | `Prefix` (default `/otel`), `Hosts`, `Ui` (`Title`, `Subtitle`, `RetentionSweepInterval`; `null` turns the sweep off in this app), `Security` (`Users`, `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`). |
 | `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `SupportedProviders`, `Stores`, `ApiKeys`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
 
@@ -180,6 +185,7 @@ Things to know:
   - a name in `Exporter:Stores` or `Collector:Stores` that isn't a store;
   - an invalid `ExcludePaths` pattern;
   - a `SourceSnapshots` value out of range (it's brought back into range);
+  - a `BodyCapture` content type that isn't text, or a `MaxBytes` below 1; a user resolver that throws;
   - `WithCollector(...)` without `.AddCollector()`.
 
   A store that can't be reached while the app runs (the database is down, a wrong password) is
@@ -389,7 +395,8 @@ if (body is { IsSuccess: false })
 `powertraces.failure.code` and `powertraces.failure.source = app`. The Traces page's
 **Marked failed by the app** filter finds these traces.
 
-When response bodies are recorded (as an attribute ending in `response.body`), the trace page also
+When response bodies are recorded (as an attribute ending in `response.body`, which
+`.AddBodyCapture()` does for calls made through `IHttpClientFactory`), the trace page also
 compares each reply with the replies the same call gave in the last 30 traces of the same operation
 that didn't fail, from the last 7 days:
 

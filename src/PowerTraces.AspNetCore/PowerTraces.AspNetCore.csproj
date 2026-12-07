@@ -8,7 +8,7 @@
 
   <PropertyGroup>
     <PackageId>PowerTraces.AspNetCore</PackageId>
-    <Description>app.MapPowerTraces(): maps every PowerTraces part added to AddPowerTraces(...) — the dashboard, the collector — in one call. Installed with PowerTraces.Dashboard or PowerTraces.Collector; there's no need to add it yourself.</Description>
+    <Description>app.MapPowerTraces(): maps every PowerTraces part added to AddPowerTraces(...) — the dashboard, the collector — in one call. Also records request and response bodies, headers and the signed-in user on spans (AddBodyCapture, AddHeaderCapture, AddUserCapture), for requests the app receives and calls it makes, whatever the spans are exported with.</Description>
     <PackageTags>opentelemetry;telemetry;observability;aspnetcore</PackageTags>
   </PropertyGroup>
 

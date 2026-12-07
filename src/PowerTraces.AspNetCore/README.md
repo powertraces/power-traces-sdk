@@ -4,7 +4,114 @@
 [dashboard](https://www.nuget.org/packages/PowerTraces.Dashboard) and the
 [collector](https://www.nuget.org/packages/PowerTraces.Collector)) in one call.
 
-It comes with those packages; there's no need to install it yourself.
+It comes with those packages; there's no need to install it yourself for that.
+
+It also records more of each request on its span: bodies, headers and who made it. Install it for
+that in any ASP.NET Core app, including one that sends its telemetry over OTLP to
+[PowerTraces.Collector](https://www.nuget.org/packages/PowerTraces.Collector): it all runs in the
+app, so it works whatever the spans are exported with.
+
+```csharp
+builder.Services.AddPowerTraces(builder.Configuration)
+    .AddBodyCapture()      // request and response bodies
+    .AddHeaderCapture()    // request and response headers
+    .AddUserCapture();     // who made the request
+```
+
+Each is off until it's added, and adding it again replaces its settings. A wrong setting is
+skipped and reported (log and dashboard), never thrown. Settings come from `PowerTraces:BodyCapture`,
+`PowerTraces:HeaderCapture` and `PowerTraces:UserCapture`, then the callback.
+
+## Bodies
+
+`.AddBodyCapture(o => ...)` records `http.request.body` and `http.response.body` as text, with
+`.size` (bytes) and `.truncated` (when cut).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `Incoming` | `true` | Requests the app receives, and its replies, on the ASP.NET Core request span. |
+| `Outgoing` | `true` | Calls the app makes through `IHttpClientFactory`, and their replies (see below). |
+| `ContentTypes` | empty: every text format | The types to record: `application/json`, `text/*`, `application/*+json`. Bodies that aren't text (files, images, `multipart/form-data`) are never recorded; a type listed that isn't text is reported. |
+| `MaxBytes` | 16 KB | The most of each body recorded. The app still reads and sends all of it. |
+| `HiddenFields` | the built-in list | Fields whose values become `***`: JSON properties, form fields, XML elements and attributes, at any depth. Names match ignoring case, `_` and `-`. Added to `password`, `secret`, `token`, `accessToken`, `refreshToken`, `apiKey`, `authorization`, `cardNumber`, `cvv`, ... |
+| `UseDefaultHiddenFields` | `true` | Turn off to hide only `HiddenFields`. |
+| `ExcludePaths` | none | Regular expressions for paths not to record, like `^/account/login$`. The dashboard's and the collector's paths are always left out. |
+
+```json
+"BodyCapture": {
+  "ContentTypes": [ "application/json" ],
+  "MaxBytes": 16384,
+  "HiddenFields": [ "ssn", "iban" ],
+  "ExcludePaths": [ "^/account/" ]
+}
+```
+
+How it works:
+
+- **Requests the app receives.** It sits first in the pipeline by itself (no `app.Use...`).
+  It keeps a copy of what the app reads from the request body, and of what the app writes to the
+  reply, up to `MaxBytes`. Nothing is read ahead or held back: streaming replies still stream, and
+  a body the app never reads isn't recorded. Compressed replies (gzip, deflate, br) are decoded
+  for the record.
+- **Calls the app makes.** HttpClient's own span ends when the reply's headers arrive, before
+  anything reads the body, so the body can't go on it. A span of its own, `HTTP {method} {host}`
+  (source `PowerTraces.Http`), records the call instead: method, address (without the query
+  string), status code, bodies and headers. It's added to every `IHttpClientFactory` client by
+  itself, outermost, so retries show as HttpClient spans under it. It ends once the first
+  `MaxBytes` of the reply have been read; the rest streams to the caller as before. For an
+  `HttpClient` you create yourself:
+  `new HttpClient(new PowerTracesCaptureHandler(services) { InnerHandler = new HttpClientHandler() })`.
+  Without `AddOpenTelemetry()`, add the source to your tracer: `.AddSource("PowerTraces.Http")`.
+
+Bodies can hold personal data. Hide what shouldn't be stored, and exclude paths such as sign-in.
+
+## Headers
+
+`.AddHeaderCapture(o => ...)` records `http.request.header.<name>` and `http.response.header.<name>`
+(OpenTelemetry's names: lower case, each a list of values), for the same requests and calls as
+bodies.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `Incoming` / `Outgoing` | `true` | As for bodies. |
+| `Headers` | empty: all of them | The headers to record, by name. |
+| `HiddenHeaders` | the built-in list | Headers whose values become `***`. Added to `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`, `X-Csrf-Token`, `X-Xsrf-Token`. |
+| `UseDefaultHiddenHeaders` | `true` | Turn off to hide only `HiddenHeaders`. |
+| `ExcludePaths` | none | As for bodies. |
+
+## The user
+
+`.AddUserCapture(o => ...)` records who made each request the app receives, once the request has
+run (so after authentication): `user.id`, `user.name`, `user.email` and `user.roles`.
+
+By default they're read from the signed-in user's claims:
+
+| Setting | Default claims |
+|---|---|
+| `IdClaims` | `sub`, `nameidentifier`, `oid`, `uid` (the first found) |
+| `NameClaims` | `name`, `preferred_username`, `unique_name`, then the identity's name |
+| `EmailClaims` | `email`, `upn` |
+| `RoleClaims` | `role`, `roles` (all of them) |
+
+`CaptureId`, `CaptureName`, `CaptureEmail` and `CaptureRoles` (all `true`) turn each one off.
+
+Or work it out yourself with a resolver; return `null` to record no user:
+
+```csharp
+.AddUserCapture(o => o.Resolver = context =>
+{
+    var user = PowerTracesUser.FromClaims(context.User);   // the default, to add to
+    if (user is not null && context.Request.Headers.TryGetValue("X-Tenant", out var tenant))
+    {
+        user.Attributes["tenant.id"] = tenant.ToString();
+    }
+
+    return user;
+});
+```
+
+A resolver that throws records no user for that request; the problem is reported, and the
+request goes on.
 
 ## License
 
