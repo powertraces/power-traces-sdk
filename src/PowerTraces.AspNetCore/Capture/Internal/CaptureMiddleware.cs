@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -118,12 +119,12 @@ internal sealed class CaptureMiddleware(RequestDelegate next, CaptureState state
         }
     }
 
-    private void RecordUser(Activity activity, HttpContext context, PowerTracesUserCaptureOptions options)
+    private void RecordUser(Activity activity, HttpContext context, Func<HttpContext, IEnumerable<Claim>?> resolve)
     {
-        PowerTracesUser? user;
+        List<Claim>? claims;
         try
         {
-            user = options.Resolver is { } resolver ? resolver(context) : PowerTracesUser.FromClaims(context.User, options);
+            claims = resolve(context)?.Where(c => c is not null).ToList();
         }
         catch (Exception ex)
         {
@@ -132,31 +133,12 @@ internal sealed class CaptureMiddleware(RequestDelegate next, CaptureState state
             return;
         }
 
-        if (user is null)
+        if (claims is null)
         {
             return;
         }
 
-        SetIfAny(activity, "user.id", user.Id);
-        SetIfAny(activity, "user.name", user.Name);
-        SetIfAny(activity, "user.email", user.Email);
-        if (user.Roles.Count > 0)
-        {
-            activity.SetTag("user.roles", user.Roles.ToArray());
-        }
-
-        foreach (var (key, value) in user.Attributes)
-        {
-            if (!string.IsNullOrWhiteSpace(key))
-            {
-                activity.SetTag(key, value);
-            }
-        }
-    }
-
-    private static void SetIfAny(Activity activity, string key, string? value)
-    {
-        if (!string.IsNullOrWhiteSpace(value))
+        foreach (var (key, value) in UserClaims.ToAttributes(claims))
         {
             activity.SetTag(key, value);
         }

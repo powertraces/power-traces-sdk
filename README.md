@@ -94,7 +94,7 @@ app.MapPowerTraces();      // maps the dashboard and the collector, whichever we
 | `AddPowerTraces(configuration)` | `PowerTraces` | The builder. Reads the `PowerTraces` section. |
 | `.AddSqlServer()`, `.AddPostgreSql()`, `.AddMySql()`, `.AddMongoDb()`, `.AddSqlite()` | that database's package | The stores of that kind, from configuration, or one in code: `.AddSqlServer("Main", connectionString)`. |
 | `.AddExporter(o => ...)` | `PowerTraces` | Writes this app's traces and logs to the stores. It joins the app's OpenTelemetry setup by itself: no `AddPowerTracesXxxExporter` inside `WithTracing`/`WithLogging`. |
-| `.AddBodyCapture()`, `.AddHeaderCapture()`, `.AddUserCapture()` | `PowerTraces.AspNetCore` | Record request and response bodies, headers and the signed-in user on spans, for requests the app receives and calls it makes (see its [README](src/PowerTraces.AspNetCore)). |
+| `.AddBodyCapture()`, `.AddHeaderCapture()`, `.AddUserCapture()` | `PowerTraces.AspNetCore` | Record request and response bodies, headers and the signed-in user's claims on spans, for requests the app receives and calls it makes (see its [README](src/PowerTraces.AspNetCore)). |
 | `.AddSourceSnapshots(o => ...)` | `PowerTraces` | Adds the code around each line to every exception the app records, whatever the spans are sent with (see [Exceptions with source snapshots](#exceptions-with-source-snapshots)). |
 | `.AddDashboard(o => ...)` | `PowerTraces.Dashboard` | The UI, over every store. |
 | `.AddCollector(o => ...)` | `PowerTraces.Collector` | An OTLP receiver writing to the stores. |
@@ -131,7 +131,7 @@ Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeader
     "SourceSnapshots": { "Lines": 5, "Frames": 3 },
     "BodyCapture": { "MaxBytes": 16384, "HiddenFields": [ "ssn" ], "ExcludePaths": [ "^/account/" ] },
     "HeaderCapture": { "HiddenHeaders": [ "X-Signature" ] },
-    "UserCapture": { "CaptureEmail": false },
+    "UserCapture": { "HiddenClaims": [ "emailaddress" ] },
     "Dashboard": {
       "Prefix": "/otel",
       "Hosts": [ "*:5000" ],

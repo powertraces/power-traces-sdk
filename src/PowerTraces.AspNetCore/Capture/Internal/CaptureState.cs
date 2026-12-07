@@ -19,7 +19,9 @@ internal sealed class CaptureState
 
     public HeaderSettings? Headers { get; set; }
 
-    public PowerTracesUserCaptureOptions? User { get; set; }
+    /// <summary>The claims to record for a request: the default resolver (every claim but the
+    /// hidden ones) or the app's own.</summary>
+    public Func<Microsoft.AspNetCore.Http.HttpContext, IEnumerable<System.Security.Claims.Claim>?>? User { get; set; }
 
     public bool CapturesOutgoing => Body?.Outgoing == true || Headers?.Outgoing == true;
 

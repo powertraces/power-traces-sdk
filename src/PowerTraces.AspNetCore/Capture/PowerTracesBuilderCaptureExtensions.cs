@@ -1,4 +1,6 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -64,18 +66,32 @@ public static class PowerTracesBuilderCaptureExtensions
         return builder;
     }
 
-    /// <summary>Records who made each request the app receives — <c>user.id</c>,
-    /// <c>user.name</c>, <c>user.email</c>, <c>user.roles</c> — once the request has run, so after
-    /// authentication. By default from the signed-in user's claims; set
-    /// <see cref="PowerTracesUserCaptureOptions.Resolver"/> to work it out yourself. Settings come
-    /// from the <c>UserCapture</c> section, then <paramref name="configure"/>.</summary>
+    /// <summary>Records the signed-in user's claims on the span of each request the app receives,
+    /// as <c>user.&lt;claim&gt;</c> (<c>user.sub</c>, <c>user.email</c>, <c>user.role</c>: the claim's
+    /// type, its last part when it's a URI; several values become a list), once the request has run,
+    /// so after authentication. Every claim is recorded except
+    /// <see cref="PowerTracesUserCaptureOptions.HiddenClaims"/>. Settings come from the
+    /// <c>UserCapture</c> section, then <paramref name="configure"/>.</summary>
     public static PowerTracesBuilder AddUserCapture(this PowerTracesBuilder builder, Action<PowerTracesUserCaptureOptions>? configure = null)
     {
         var options = new PowerTracesUserCaptureOptions();
         builder.Section?.GetSection("UserCapture").Bind(options);
         configure?.Invoke(options);
 
-        Setup(builder).User = options;
+        var hidden = new HashSet<string>(options.HiddenClaims.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()), StringComparer.OrdinalIgnoreCase);
+        Setup(builder).User = context => context.User.Claims.Where(c => !UserClaims.IsHidden(c, hidden));
+        return builder;
+    }
+
+    /// <summary>Records the claims <paramref name="resolver"/> returns on the span of each request
+    /// the app receives, as <c>user.&lt;claim&gt;</c>, once the request has run (so after
+    /// authentication). Everything it returns is recorded as it is: nothing is hidden, so leave out
+    /// what shouldn't be stored. Return <see langword="null"/> or nothing to record no user. A
+    /// resolver that throws records no user for that request; the problem is reported.</summary>
+    public static PowerTracesBuilder AddUserCapture(this PowerTracesBuilder builder, Func<HttpContext, IEnumerable<Claim>?> resolver)
+    {
+        ArgumentNullException.ThrowIfNull(resolver);
+        Setup(builder).User = resolver;
         return builder;
     }
 
