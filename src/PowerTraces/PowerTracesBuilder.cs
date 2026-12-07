@@ -274,6 +274,7 @@ internal sealed class PowerTracesBuilderState(PowerTracesProblems problems)
         PowerTracesDatabaseProvider.MongoDb => "PowerTraces.MongoDb",
         PowerTracesDatabaseProvider.MySql => "PowerTraces.MySQL",
         PowerTracesDatabaseProvider.Sqlite => "PowerTraces.Sqlite",
+        PowerTracesDatabaseProvider.ClickHouse => "PowerTraces.ClickHouse",
         _ => "its PowerTraces package",
     };
 

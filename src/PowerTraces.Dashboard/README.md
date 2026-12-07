@@ -14,6 +14,7 @@ packages registered. Install the one(s) you use:
 | [`PowerTraces.MongoDb`](https://www.nuget.org/packages/PowerTraces.MongoDb) | `.AddMongoDb()` |
 | [`PowerTraces.MySQL`](https://www.nuget.org/packages/PowerTraces.MySQL) | `.AddMySql()` |
 | [`PowerTraces.Sqlite`](https://www.nuget.org/packages/PowerTraces.Sqlite) | `.AddSqlite()` |
+| [`PowerTraces.ClickHouse`](https://www.nuget.org/packages/PowerTraces.ClickHouse) | `.AddClickHouse()` |
 
 Runs on ASP.NET Core 6 and later (`net6.0` through `net11.0` builds).
 

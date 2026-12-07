@@ -93,7 +93,7 @@ public static class PowerTracesDashboardSources
     /// <summary>The DI key a store named <paramref name="name"/> is registered under.</summary>
     public static string StoreKey(string name) => "PowerTraces.Dashboard.Source:" + name;
 
-    /// <summary>"SQL Server", "PostgreSQL", "MongoDB", "MySQL" or "SQLite".</summary>
+    /// <summary>"SQL Server", "PostgreSQL", "MongoDB", "MySQL", "SQLite" or "ClickHouse".</summary>
     public static string DefaultName(PowerTracesDatabaseProvider provider) => provider switch
     {
         PowerTracesDatabaseProvider.SqlServer => "SQL Server",
@@ -101,6 +101,7 @@ public static class PowerTracesDashboardSources
         PowerTracesDatabaseProvider.MongoDb => "MongoDB",
         PowerTracesDatabaseProvider.MySql => "MySQL",
         PowerTracesDatabaseProvider.Sqlite => "SQLite",
+        PowerTracesDatabaseProvider.ClickHouse => "ClickHouse",
         _ => provider.ToString(),
     };
 }

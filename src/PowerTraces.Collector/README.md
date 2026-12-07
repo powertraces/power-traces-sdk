@@ -121,7 +121,7 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `SupportedProviders` | all | Only stores of these databases (`SqlServer`, `PostgreSql`, `MySql`, `MongoDb`, `Sqlite`). |
+| `SupportedProviders` | all | Only stores of these databases (`SqlServer`, `PostgreSql`, `MySql`, `MongoDb`, `Sqlite`, `ClickHouse`). |
 | `Stores` | all | Only stores with these names. A name that isn't registered is reported and skipped. |
 | `AcceptTraces` / `AcceptLogs` | `true` | Which signals to accept. Metrics aren't stored, so they aren't served. |
 | `EnableGrpc` / `EnableHttp` | `true` | Which OTLP transports to serve. |
