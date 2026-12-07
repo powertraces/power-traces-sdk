@@ -55,10 +55,10 @@ public static class PowerTracesBuilderServiceTracingExtensions
     private static (ServiceTracingState State, PowerTracesServiceTracingOptions Options) Setup(
         PowerTracesBuilder builder, Action<PowerTracesServiceTracingOptions>? configure)
     {
-        var first = !builder.Services.Any(d => d.ServiceType == typeof(ServiceTracingState));
         var state = ServiceTracingState.GetOrAdd(builder.Services, builder.Problems);
-        if (first)
+        if (!state.SetUp)
         {
+            state.SetUp = true;
             builder.Section?.GetSection("ServiceTracing").Bind(state.Options);
             builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ServiceTracingCheck>());
             builder.Services.ConfigureOpenTelemetryTracerProvider(tracing => tracing.AddSource(ServiceTracingState.ActivitySourceName));

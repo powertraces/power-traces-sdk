@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- One build per ABP major version, each on the .NET that ABP version targets. -->
+    <TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
+    <RootNamespace>PowerTraces.Abp</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PackageId>PowerTraces.Abp</PackageId>
+    <Description>Service tracing for ABP Framework apps: AddServiceTracing&lt;T&gt;() and AddAssemblyTracing&lt;T&gt;() through ABP's own interceptors, so application services called as auto API controllers, services injected by class, and calls between them all get spans.</Description>
+    <PackageTags>opentelemetry;telemetry;observability;abp;tracing</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PowerTraces\PowerTraces.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <PackageReference Include="Volo.Abp.AspNetCore.Mvc" Version="8.0.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net9.0'">
+    <PackageReference Include="Volo.Abp.AspNetCore.Mvc" Version="9.0.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Volo.Abp.AspNetCore.Mvc" Version="10.0.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <PackageReference Include="Volo.Abp.AspNetCore.Mvc" Version="11.0.0" />
+  </ItemGroup>
+
+</Project>

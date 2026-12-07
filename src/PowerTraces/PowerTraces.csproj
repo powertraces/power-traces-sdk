@@ -17,6 +17,7 @@
        exporters use (AttributeJson, RecentTraceIds, ...); both ship together under one version. -->
   <ItemGroup>
     <InternalsVisibleTo Include="PowerTraces.Collector" />
+    <InternalsVisibleTo Include="PowerTraces.Abp" />
   </ItemGroup>
 
   <ItemGroup>

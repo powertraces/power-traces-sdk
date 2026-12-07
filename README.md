@@ -31,6 +31,7 @@ filterable log stream, ignore rules and retention — in a light or dark theme.
 | [`PowerTraces.Sqlite`](src/PowerTraces.Sqlite) | SQLite provider — a local file, no database server |
 | [`PowerTraces.Dashboard`](src/PowerTraces.Dashboard) | Embedded traces/logs viewer UI + query API |
 | [`PowerTraces.Collector`](src/PowerTraces.Collector) | OTLP receiver (gRPC and HTTP): other apps send their traces and logs, and they're written to the same stores |
+| [`PowerTraces.Abp`](src/PowerTraces.Abp) | Service tracing for [ABP Framework](https://abp.io) apps, through ABP's own interceptors |
 | [`PowerTraces.AspNetCore`](src/PowerTraces.AspNetCore) | `app.MapPowerTraces()`; comes with the dashboard and the collector, never installed on its own |
 
 You need the base package (pulled in transitively), **one** provider package for whatever database
@@ -44,6 +45,7 @@ install instructions and a quick-start snippet.
 | `PowerTraces` and every provider package | `netstandard2.1`, `net8.0` | .NET 5 and later (plus .NET Core 3.x, Mono, Unity — anything that implements .NET Standard 2.1) |
 | `PowerTraces.Dashboard`, `PowerTraces.AspNetCore` | `net6.0`, `net7.0`, `net8.0`, `net9.0`, `net10.0`, `net11.0` | ASP.NET Core 6 and later |
 | `PowerTraces.Collector` | `net8.0`, `net9.0`, `net10.0`, `net11.0` | ASP.NET Core 8 and later (the gRPC server's minimum) |
+| `PowerTraces.Abp` | `net8.0`, `net9.0`, `net10.0`, `net11.0` | ABP 8 and later (each build against the ABP version for that .NET) |
 
 Apps on .NET 8 or later get the `net8.0` build, which uses the framework's own APIs; older runtimes
 get the `netstandard2.1` build, which has small built-in fallbacks for the APIs they lack. The
@@ -422,6 +424,13 @@ builder.Services.AddPowerTraces(builder.Configuration)
 - The spans come from the `PowerTraces.Services` `ActivitySource`, added to the app's
   OpenTelemetry setup by itself.
 
+**ABP Framework apps:** add [`PowerTraces.Abp`](src/PowerTraces.Abp) and `PowerTracesAbpModule` to
+your module's `[DependsOn]`. The same `AddServiceTracing<T>()` and `AddAssemblyTracing<T>()` then
+work through ABP's own interceptors instead of interface proxies, so application services called as
+auto API controllers and services injected by their class are traced too, and the calls can go
+anywhere (any module, or `Program.cs`, before or after `AddApplicationAsync`). Without it, ABP's
+auto API controllers resolve application services by class, which the interface proxies never see.
+
 > **Note:** a span costs a little for every call, so trace the services that do real work
 > (handlers, application services, repositories) rather than every small helper, and use `Exclude`
 > for chatty interfaces.
@@ -573,6 +582,9 @@ src/
   PowerTraces.MySQL/         MySQL/MariaDB provider
   PowerTraces.Sqlite/        SQLite provider (a local file, no database server)
   PowerTraces.Dashboard/     dashboard UI + API (React SPA in ClientWeb/, embedded at build time)
+  PowerTraces.Collector/     OTLP receiver
+  PowerTraces.AspNetCore/    MapPowerTraces(), body/header/user capture
+  PowerTraces.Abp/           service tracing for ABP Framework apps
 samples/
   PowerTraces.SampleApp/     minimal end-to-end example (SQL Server)
 ```

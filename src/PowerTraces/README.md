@@ -48,6 +48,9 @@ an app that sends its telemetry over OTLP to PowerTraces.Collector gets them too
 services' interfaces (`IOrderService.PlaceAsync`), with failures and, optionally, arguments. Call
 them as often as needed, after registering the services; see the
 [main README](https://github.com/powertraces/power-traces-sdk#tracing-your-own-services).
+In an [ABP Framework](https://abp.io) app, add
+[`PowerTraces.Abp`](https://www.nuget.org/packages/PowerTraces.Abp) so they work through ABP's
+interceptors, auto API controllers included.
 
 ## Extending to another database
 
