@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- As wide as the dashboard (ASP.NET Core 6+), which depends on it. -->
+    <TargetFrameworks>net6.0;net7.0;net8.0;net9.0;net10.0</TargetFrameworks>
+    <RootNamespace>PowerTraces</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PackageId>PowerTraces.AspNetCore</PackageId>
+    <Description>app.MapPowerTraces(): maps every PowerTraces part added to AddPowerTraces(...) — the dashboard, the collector — in one call. Installed with PowerTraces.Dashboard or PowerTraces.Collector; there's no need to add it yourself.</Description>
+    <PackageTags>opentelemetry;telemetry;observability;aspnetcore</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PowerTraces\PowerTraces.csproj" />
+  </ItemGroup>
+
+</Project>

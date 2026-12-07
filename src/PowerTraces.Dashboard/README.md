@@ -1,0 +1,256 @@
+# PowerTraces.Dashboard
+
+An embedded traces/logs viewer UI + query API for [PowerTraces](https://www.nuget.org/packages/PowerTraces)
+— mount it in your ASP.NET Core app with one line. The whole SPA is embedded in the package, so
+there's nothing extra to publish or build (Node/Yarn aren't required at runtime).
+
+This package doesn't know about any specific database: it shows whichever stores the database
+packages registered. Install the one(s) you use:
+
+| Package | Adds |
+|---|---|
+| [`PowerTraces.MSSQL`](https://www.nuget.org/packages/PowerTraces.MSSQL) | `.AddSqlServer()` |
+| [`PowerTraces.PostgreSQL`](https://www.nuget.org/packages/PowerTraces.PostgreSQL) | `.AddPostgreSql()` |
+| [`PowerTraces.MongoDb`](https://www.nuget.org/packages/PowerTraces.MongoDb) | `.AddMongoDb()` |
+| [`PowerTraces.MySQL`](https://www.nuget.org/packages/PowerTraces.MySQL) | `.AddMySql()` |
+| [`PowerTraces.Sqlite`](https://www.nuget.org/packages/PowerTraces.Sqlite) | `.AddSqlite()` |
+
+Runs on ASP.NET Core 6 and later (`net6.0` through `net10.0` builds).
+
+## Install
+
+```
+dotnet add package PowerTraces.Dashboard
+dotnet add package PowerTraces.MSSQL   # or whichever provider you're already exporting to
+```
+
+## Mount it
+
+```csharp
+using PowerTraces;
+
+builder.Services.AddPowerTraces(builder.Configuration)
+    .AddSqlServer()      // the database: PowerTraces:ConnectionString (or several; see below)
+    .AddDashboard();     // the UI, at PowerTraces:Dashboard:Prefix (default "/otel")
+
+var app = builder.Build();
+app.MapPowerTraces();
+```
+
+Every setting below can be given in code, `.AddDashboard(o => ...)`, or in the
+`PowerTraces:Dashboard` configuration section (see [Settings in appsettings.json](#settings-in-appsettingsjson)).
+
+Open `/otel`:
+
+- **Overview** — requests, error rate, latency and log volume over the last hour/6h/24h/7d, the
+  busiest operations with their error rates, recent failures and the latest logs.
+- **Traces** and **Logs** — search, time range, service, severity/error and attribute filters, and
+  extra attribute columns.
+- **Trace detail** — the span tree on a time axis (foldable, searchable, critical path
+  highlighted) beside the selected span's details, a hotspots view (where it failed, time by
+  service, slowest spans), and **Keep forever** to exempt the trace from retention.
+- **Ignore rules** — stop exporting noisy traces or spans without a redeploy.
+- **Retention** — how long to keep traces and logs, whether failures are kept regardless, the
+  pinned traces, and the last cleanup's results.
+
+The UI follows the OS light/dark setting, or can be pinned to either from the sidebar.
+
+It works wherever the app is served from: a sub-folder (an IIS sub-application, a proxy that
+forwards `/myapp`, `app.UsePathBase("/myapp")`) or a route group
+(`app.MapGroup("/admin").MapPowerTraces()`). Its files, links, API calls and sign-in cookie follow
+the address the browser uses, e.g. `/myapp/admin/otel`.
+
+## Retention cleanup
+
+Cleanup follows the policy saved on the Retention page (off until enabled) and runs in the app that
+mounts the dashboard: at startup, then hourly. When several apps mount a dashboard for the same
+database, one is enough — turn it off in the others:
+
+```csharp
+.AddDashboard(o => o.Ui.RetentionSweepInterval = null)
+```
+
+## Sign-in (optional)
+
+```csharp
+.AddDashboard(o =>
+{
+    o.Security.AddUser("admin", builder.Configuration["Dashboard:AdminPassword"]!);
+    o.Security.AddUser("support", builder.Configuration["Dashboard:SupportPassword"]!);
+    o.Security.SigningKey = builder.Configuration["Dashboard:SigningKey"]; // 32+ characters
+    o.Security.TokenLifetime = TimeSpan.FromHours(8);                     // default
+})
+```
+
+With accounts set, the dashboard shows a login page. A correct sign-in returns a signed JSON Web
+Token (HS256) that the browser keeps in an `HttpOnly`, `SameSite=Strict` cookie scoped to the
+mount, so page scripts can't read it and other sites can't send it. The password crosses the
+network once, at sign-in, instead of on every request. Every API call checks the token; the page
+and its files load without one, since they hold no telemetry and the login form is part of them.
+
+- **Expiry and sign-out.** A token lasts `TokenLifetime` (at most 7 days). **Sign out** in the
+  sidebar revokes it at once. Removing an account from the configuration locks it out at once.
+- **Signing key.** Set `SigningKey` whenever the app runs on more than one server or people should
+  stay signed in across restarts. Without it, each process picks a random key at startup.
+- **Too many wrong passwords.** After `MaxFailedLogins` failures (default 5) from one address, that
+  address waits `LockoutDuration` (default 15 minutes).
+- **Scripts and tools.** `POST {prefix}/api/auth/login` with the header `X-PowerTraces-Request: 1`
+  and `{"username": "...", "password": "..."}` returns `{ "token": ... }`; send it as
+  `Authorization: Bearer <token>` on later calls.
+- **Cross-site requests.** Sign-in, and every change made with the cookie, must carry the
+  `X-PowerTraces-Request` header, which forms and links on other sites can't add.
+- Serve the app over HTTPS: the cookie is marked `Secure` on HTTPS requests.
+
+The older `MapPowerTracesDashboard(prefix, provider, username, password)` arguments still work and
+add one account. They give that account the login page above, not HTTP Basic Auth.
+
+To use your organization's single sign-on (Entra ID, Okta, Keycloak, ADFS, Windows
+authentication) instead, leave the accounts unset and put the app's own policy on the dashboard:
+
+```csharp
+app.MapPowerTraces()
+   .WithDashboard(e => e.RequireAuthorization("PowerTracesViewers"));
+```
+
+## Restricting access to some networks or machines
+
+```csharp
+.AddDashboard(o =>
+{
+    o.Security.AllowedNetworks.Add("10.20.0.0/16");   // the office network
+    o.Security.AllowedNetworks.Add("192.168.1.25");   // one machine
+    o.Security.AllowedNetworks.Add("127.0.0.1");      // the server itself
+})
+```
+
+The API refuses every other address with a 404, before any sign-in is checked. A person who opens
+the dashboard from another address sees a page showing that address, as the server sees it,
+with a **Copy** button, so they can send it to whoever manages the list. The dashboard's own files
+stay closed to them. To answer with a plain 404 instead, as if nothing were mounted there:
+
+```csharp
+o.Security.ShowBlockedAddressPage = false;
+```
+
+Addresses can be IPv4 or IPv6, single or in CIDR form. This combines with
+sign-in: set both to require an allowed machine *and* an account.
+
+Behind a reverse proxy or load balancer, the app sees the proxy's address unless it applies the
+forwarded headers. Trust only your own proxy:
+
+```csharp
+builder.Services.Configure<ForwardedHeadersOptions>(o =>
+{
+    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    o.KnownProxies.Add(IPAddress.Parse("10.20.0.5"));
+});
+// ...
+app.UseForwardedHeaders();
+```
+
+## Settings in appsettings.json
+
+```json
+{
+  "PowerTraces": {
+    "ConnectionString": "",
+    "Dashboard": {
+      "Prefix": "/otel",
+      "Hosts": [ "*:5000" ],
+      "Ui": { "Title": "Orders API", "Subtitle": "Production", "RetentionSweepInterval": "01:00:00" },
+      "Security": {
+        "Users": { "admin": "", "support": "" },
+        "SigningKey": "",
+        "TokenLifetime": "08:00:00",
+        "AllowedNetworks": [ "10.20.0.0/16", "192.168.1.25" ],
+        "ShowBlockedAddressPage": true,
+        "MaxFailedLogins": 5,
+        "LockoutDuration": "00:15:00"
+      }
+    }
+  }
+}
+```
+
+- **`Hosts`** keeps the dashboard to some hosts or ports, e.g. `"*:5000"`, when the app serves other
+  things on other ports.
+- **`Security:Users`** left out means no login, and **`Security:AllowedNetworks`** left out
+  accepts every address.
+- **Callbacks.** `.AddDashboard(o => ...)` still works alongside, for anything set in code; it runs
+  after the configuration.
+- **Secrets.** Keep passwords and `SigningKey` empty in the file and supply them from user secrets,
+  environment variables (`PowerTraces__Dashboard__Security__Users__admin=...`) or a key vault. A
+  user with an empty password locks the dashboard (503 for everyone, details in the log) until it's
+  filled in; it never opens up without one.
+- **Setup problems** (a store left out, the collector turned off, a duplicate exporter skipped) never
+  stop the app. They're shown to signed-in users in a bar at the top of every page. With no store at
+  all, the dashboard says so instead of showing empty pages. A store that can't be reached (its
+  database is down, a wrong password) answers 503 with the reason, is listed the same way, and
+  clears itself once it works again. The other stores keep working.
+
+The [main README](https://github.com/powertraces/power-traces-sdk#everything-in-appsettingsjson)
+covers stores, the exporter, secrets and per-environment files.
+
+## Database connections
+
+The dashboard uses at most `MaxConcurrentQueries` connections at a time (default 8); further
+requests wait without holding one, so it can't drain the pool your application uses. Requests the
+browser abandons — a superseded search, leaving the page — are cancelled on the server and free
+their connection immediately.
+
+```csharp
+.AddSqlServer("Main", connectionString, o => o.MaxConcurrentQueries = 4)
+```
+
+## Multiple databases at once
+
+The dashboard doesn't need to be told where the data is: it shows every store added to
+`AddPowerTraces(...)`. With more than one, the sidebar gets a **Source** picker that lists them by
+name. Names must be unique: when two match, only the first is used and the problem is reported.
+
+```json
+"PowerTraces": {
+  "Stores": {
+    "Production": { "Provider": "SqlServer",  "ConnectionString": "" },
+    "Staging":    { "Provider": "SqlServer",  "ConnectionString": "" },
+    "Analytics":  { "Provider": "PostgreSql", "ConnectionString": "" }
+  }
+}
+```
+
+```csharp
+builder.Services.AddPowerTraces(builder.Configuration)
+    .AddSqlServer()
+    .AddPostgreSql()
+    .AddDashboard();
+```
+
+Or in code: `.AddSqlServer("Production", prodCs).AddSqlServer("Staging", stagingCs)`.
+
+Stores from configuration are listed in name order; stores added in code, in the order they're added.
+
+- **Links.** The chosen store is part of the page's address (`/otel/s/production/traces/…`), so a
+  copied link opens on the same store. An address without one, such as an older link or plain
+  `/otel`, opens the store this browser used last, or the first one registered.
+- **Each store is separate.** Each store has its own ignore rules, retention policy and pinned
+  traces, since they live in its database, and the retention cleanup runs for each one.
+- **The API.** Each store answers under `/otel/api/src/{store}/…`, e.g. `/otel/api/src/production/traces`.
+  `/otel/api/…` without a store still answers, from the first registered store, so existing scripts
+  keep working. `/otel/api/sources` lists the stores and their slugs.
+- **One store.** With a single store, nothing changes: no picker, and no store in the address.
+
+To serve one store per mount instead, the older call still works, without a picker:
+`app.MapPowerTracesDashboard("/otel/prod", PowerTracesDatabaseProvider.SqlServer)`.
+
+To browse stores written by different apps, register each store's connection string here. The
+exporters stay in the apps that produce the telemetry.
+
+## Excluding the dashboard's own traffic
+
+With `.AddExporter()` in the same `AddPowerTraces(...)`, requests to the dashboard aren't recorded:
+browsing it doesn't fill the trace list. With the older `AddPowerTracesXxxExporter(connectionString)`,
+add the mount yourself: `o.ExcludePaths.Add("^/otel(/|$)")`.
+
+## License
+
+Free for any use, including commercial use, under the PowerTraces Free License (LICENSE.txt in this package): you may use it and ship it unmodified inside your applications, but not modify the code or publish changed copies.

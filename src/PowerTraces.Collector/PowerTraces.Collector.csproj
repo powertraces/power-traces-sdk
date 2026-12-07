@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The gRPC server (Grpc.AspNetCore.Server) supports ASP.NET Core 8 and later only. -->
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <RootNamespace>PowerTraces.Collector</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PackageId>PowerTraces.Collector</PackageId>
+    <Description>An OpenTelemetry (OTLP) receiver for PowerTraces: other apps and services send traces and logs over OTLP gRPC or HTTP (protobuf or JSON), and they're written straight to the stores registered with the provider packages — the same stores the dashboard shows. No separate collector process.</Description>
+    <PackageTags>opentelemetry;otlp;collector;telemetry;tracing;logging;observability;grpc</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <!-- Like the dashboard, only the base package: the stores come from whichever provider packages
+       the host registers, found in DI by name. -->
+  <ItemGroup>
+    <ProjectReference Include="..\PowerTraces\PowerTraces.csproj" />
+    <ProjectReference Include="..\PowerTraces.AspNetCore\PowerTraces.AspNetCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
+    <PackageReference Include="Grpc.AspNetCore.Server" Version="2.85.0" />
+    <PackageReference Include="Grpc.Tools" Version="2.85.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- The official OTLP definitions (open-telemetry/opentelemetry-proto v1.11.0, Apache-2.0, see
+       Protos/opentelemetry-proto-LICENSE.txt), compiled as internal types so they don't clash with anything the host uses. -->
+  <ItemGroup>
+    <Protobuf Include="Protos\**\*.proto" ProtoRoot="Protos" GrpcServices="Server" Access="Internal" />
+    <None Include="Protos\opentelemetry-proto-LICENSE.txt" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\NetworkAllowList.cs" Link="Internal\NetworkAllowList.cs" />
+  </ItemGroup>
+
+</Project>

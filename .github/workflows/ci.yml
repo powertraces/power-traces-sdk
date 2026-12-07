@@ -1,0 +1,73 @@
+name: CI
+
+"on":
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          # Builds every target (netstandard2.1, net6.0 ... net10.0).
+          dotnet-version: "10.0.x"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Dashboard frontend — install, type check, lint, build
+        working-directory: src/PowerTraces.Dashboard/ClientWeb
+        run: |
+          yarn install --immutable
+          yarn typecheck
+          yarn lint
+          yarn build
+
+      - name: Restore
+        run: dotnet restore PowerTraces.sln
+
+      - name: Build (Release)
+        run: dotnet build PowerTraces.sln -c Release --no-restore
+
+      - name: Pack
+        run: dotnet pack PowerTraces.sln -c Release --no-build --output nupkgs
+
+  commits:
+    # See CONTRIBUTING.md: commits are authored under the contributor's own name, and nothing in
+    # them mentions Claude.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the pull request's commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          failed=0
+          for commit in $(git rev-list "$BASE..$HEAD"); do
+            details="$(git log -1 --format='%an <%ae>%n%cn <%ce>%n%B' "$commit")"
+            if grep -qi 'claude' <<< "$details"; then
+              echo "::error::Commit $(git log -1 --format='%h %s' "$commit") mentions Claude in its author, committer or message."
+              failed=1
+            fi
+          done
+          exit $failed

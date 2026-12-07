@@ -1,0 +1,549 @@
+# PowerTraces
+
+A .NET library that exports [OpenTelemetry](https://opentelemetry.io/) traces and logs straight to
+a database via a connection string, plus an embedded UI to browse them — no collector process, no
+EF Core, no migrations. Point it at SQL Server, PostgreSQL, MongoDB, or MySQL and it creates its
+own tables/collections on first use.
+
+```csharp
+builder.Services.AddPowerTraces(builder.Configuration)
+    .AddSqlServer()      // the database (PowerTraces:ConnectionString)
+    .AddExporter()       // this app's own traces and logs
+    .AddDashboard();     // the UI
+
+var app = builder.Build();
+app.MapPowerTraces();
+```
+
+That's the whole setup. Open `/otel` for an overview of traffic, errors and latency, a waterfall
+trace view (critical-path highlighting, grouped/humanized attributes, sensitive-value masking), a
+filterable log stream, ignore rules and retention — in a light or dark theme.
+
+## Packages
+
+| Package | What it is |
+|---|---|
+| [`PowerTraces`](src/PowerTraces) | Base package — `IStorageWriter`/`IDashboardStore` abstractions, shared exporter plumbing. Everything else depends on this. |
+| [`PowerTraces.MSSQL`](src/PowerTraces.MSSQL) | SQL Server provider |
+| [`PowerTraces.PostgreSQL`](src/PowerTraces.PostgreSQL) | PostgreSQL provider |
+| [`PowerTraces.MongoDb`](src/PowerTraces.MongoDb) | MongoDB provider |
+| [`PowerTraces.MySQL`](src/PowerTraces.MySQL) | MySQL / MariaDB provider |
+| [`PowerTraces.Sqlite`](src/PowerTraces.Sqlite) | SQLite provider — a local file, no database server |
+| [`PowerTraces.Dashboard`](src/PowerTraces.Dashboard) | Embedded traces/logs viewer UI + query API |
+| [`PowerTraces.Collector`](src/PowerTraces.Collector) | OTLP receiver (gRPC and HTTP): other apps send their traces and logs, and they're written to the same stores |
+| [`PowerTraces.AspNetCore`](src/PowerTraces.AspNetCore) | `app.MapPowerTraces()`; comes with the dashboard and the collector, never installed on its own |
+
+You need the base package (pulled in transitively), **one** provider package for whatever database
+you use, and the dashboard package if you want the UI. Each package has its own README with
+install instructions and a quick-start snippet.
+
+## Supported .NET versions
+
+| Package | Target frameworks | Runs on |
+|---|---|---|
+| `PowerTraces` and every provider package | `netstandard2.1`, `net8.0` | .NET 5 and later (plus .NET Core 3.x, Mono, Unity — anything that implements .NET Standard 2.1) |
+| `PowerTraces.Dashboard`, `PowerTraces.AspNetCore` | `net6.0`, `net7.0`, `net8.0`, `net9.0`, `net10.0` | ASP.NET Core 6 and later |
+| `PowerTraces.Collector` | `net8.0`, `net9.0`, `net10.0` | ASP.NET Core 8 and later (the gRPC server's minimum) |
+
+Apps on .NET 8 or later get the `net8.0` build, which uses the framework's own APIs; older runtimes
+get the `netstandard2.1` build, which has small built-in fallbacks for the APIs they lack. The
+dashboard needs Minimal APIs, so it can't run on .NET 5 or older. .NET Framework isn't supported
+(it doesn't implement .NET Standard 2.1).
+
+On the netstandard2.1 build, PostgreSQL uses Npgsql 8.0.x (the last line with a .NET Standard
+build); everything else uses the same dependency versions on every target.
+
+**.NET 5, 6 and 7 apps:** OpenTelemetry 1.15.3 and later (every earlier release has a known
+vulnerability) depends on `Microsoft.Extensions.*` 10.x, whose packages print a build warning such as
+*"Microsoft.Extensions.Logging.Abstractions 10.0.0 doesn't support net6.0 and has not been tested
+with it"* on runtimes older than .NET 8. The packages work there (they load their
+.NET Standard builds); to hide the warning, add this to your app's `.csproj`:
+
+```xml
+<PropertyGroup>
+  <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+</PropertyGroup>
+```
+
+Don't see your database? Implement `IStorageWriter` (and `IDashboardStore` for dashboard support)
+yourself — both are public interfaces in the base package, and the four built-in providers are
+ordinary implementations of the same contract, not special-cased internally.
+
+## Setting it up
+
+Everything goes through one builder. Each package adds its own methods to it, so you only see the
+parts you installed:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(t => t.AddAspNetCoreInstrumentation());   // the instrumentation you want, as usual
+
+builder.Services.AddPowerTraces(builder.Configuration)
+    .AddSqlServer()        // PowerTraces.MSSQL — the databases (one .AddXxx() per kind you use)
+    .AddPostgreSql()       // PowerTraces.PostgreSQL
+    .AddExporter()         // this app's own traces and logs
+    .AddDashboard()        // PowerTraces.Dashboard
+    .AddCollector();       // PowerTraces.Collector — other apps' telemetry, over OTLP
+
+var app = builder.Build();
+app.MapPowerTraces();      // maps the dashboard and the collector, whichever were added
+```
+
+| Method | Package | What it adds |
+|---|---|---|
+| `AddPowerTraces(configuration)` | `PowerTraces` | The builder. Reads the `PowerTraces` section. |
+| `.AddSqlServer()`, `.AddPostgreSql()`, `.AddMySql()`, `.AddMongoDb()`, `.AddSqlite()` | that database's package | The stores of that kind, from configuration, or one in code: `.AddSqlServer("Main", connectionString)`. |
+| `.AddExporter(o => ...)` | `PowerTraces` | Writes this app's traces and logs to the stores. It joins the app's OpenTelemetry setup by itself: no `AddPowerTracesXxxExporter` inside `WithTracing`/`WithLogging`. |
+| `.AddDashboard(o => ...)` | `PowerTraces.Dashboard` | The UI, over every store. |
+| `.AddCollector(o => ...)` | `PowerTraces.Collector` | An OTLP receiver writing to the stores. |
+| `app.MapPowerTraces()` | `PowerTraces.AspNetCore` (comes with the two above) | Serves the dashboard and the collector. |
+
+Settings go in `.AddXxx(...)`, or in configuration. What the endpoints need (a policy, a host, a
+rate limit) goes on `MapPowerTraces()`, for one part or for all of them:
+
+```csharp
+app.MapPowerTraces()
+   .WithDashboard(e => e.RequireAuthorization("Admins"))
+   .WithCollector(e => e.RequireHost("*:4317", "*:4318"));
+```
+
+Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeaders`,
+`UseAuthentication` and the like, so they apply to it.
+
+### Everything in appsettings.json
+
+```json
+{
+  "PowerTraces": {
+    "Stores": {
+      "Production": { "Provider": "SqlServer",  "ConnectionString": "" },
+      "Analytics":  { "Provider": "PostgreSql", "ConnectionString": "" }
+    },
+    "Schema": "powertraces",
+    "Exporter": {
+      "Stores": [ "Production" ],
+      "ExcludePaths": [ "^/health$", "\\.(css|js|png|ico)$" ],
+      "CommandTimeoutSeconds": 30,
+      "CaptureSourceSnapshots": false
+    },
+    "Dashboard": {
+      "Prefix": "/otel",
+      "Hosts": [ "*:5000" ],
+      "Ui": { "Title": "Orders API", "Subtitle": "Production", "RetentionSweepInterval": "01:00:00" },
+      "Security": {
+        "Users": { "admin": "" },
+        "SigningKey": "",
+        "AllowedNetworks": [ "10.20.0.0/16" ]
+      }
+    },
+    "Collector": {
+      "Hosts": [ "*:4317", "*:4318" ],
+      "ApiKeys": [ "" ],
+      "SupportedProviders": [ "SqlServer" ]
+    }
+  }
+}
+```
+
+| Key | What it holds |
+|---|---|
+| `Stores` | One entry per database, by name: `Provider` (`SqlServer`, `PostgreSql`, `MySql`, `MongoDb`, `Sqlite`), `ConnectionString` (or `ConnectionStrings:<name>`), optionally `Schema` and `MaxConcurrentQueries`. The name is what the dashboard's source picker shows. |
+| `ConnectionString` | With a single database, instead of `Stores`: `"PowerTraces": { "ConnectionString": "..." }` and `.AddSqlServer()` registers one store. `ConnectionStrings:PowerTraces` works too. SQLite without either uses a local `powertraces.db`. |
+| `Schema` | The schema for every store (a collection-name prefix on MongoDB). Default `powertraces`. |
+| `Exporter` | `PowerTracesExporterOptions`: `Stores` (which stores this app writes to; default all), `ExcludePaths`, `CommandTimeoutSeconds`, `CaptureSourceSnapshots`, `SourceSnapshotLines`, `SourceSnapshotFrames`. |
+| `Dashboard` | `Prefix` (default `/otel`), `Hosts`, `Ui` (`Title`, `Subtitle`, `RetentionSweepInterval`; `null` turns the sweep off in this app), `Security` (`Users`, `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`). |
+| `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `SupportedProviders`, `Stores`, `ApiKeys`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
+
+Things to know:
+
+- **What's left out of this app's own telemetry.** The exporter doesn't record requests to the
+  dashboard or to the collector. Add anything else to `Exporter:ExcludePaths`: regular expressions,
+  case-insensitive, checked against the real path (`/orders/42`, `/site.css`) and the route
+  (`/orders/{id}`). A match drops the whole trace. In JSON, a backslash is written twice
+  (`"\\.(css|js)$"`). An invalid pattern is ignored and reported.
+- **Nothing is set up twice.** Each database gets one exporter per signal, however it was added
+  (`.AddExporter()` twice, or with `AddPowerTracesXxxExporter` inside `WithTracing`): the first is
+  used and the others are skipped, so nothing is written twice. Mapping a part again
+  (`MapPowerTracesDashboard()` or `MapPowerTracesCollector()` next to `MapPowerTraces()`) returns the
+  first mapping instead of adding the same routes twice.
+- **A setup mistake never stops the app.** The part it affects is turned off, or the bad entry is
+  skipped. The problem is logged, and the dashboard shows it to signed-in users, with how to fix
+  it, in a bar at the top of every page. That covers:
+  - a store whose `Provider` wasn't added (`.AddPostgreSql()` missing), or that has no connection
+    string, or that's named like another;
+  - a connection string that isn't one: the name of a `ConnectionStrings` entry instead of its
+    value, a file path, a URL, a placeholder that was never replaced, quotes around it, or an
+    unquoted `;` inside the password. The message says which, and never repeats the string itself;
+  - a name in `Exporter:Stores` or `Collector:Stores` that isn't a store;
+  - an invalid `ExcludePaths` pattern;
+  - `WithCollector(...)` without `.AddCollector()`.
+
+  A store that can't be reached while the app runs (the database is down, a wrong password) is
+  listed the same way, by whichever part noticed (dashboard, collector or exporter): the
+  dashboard answers 503 for that store, and the entry clears itself once the store works again.
+
+  The same list is available to code as the `PowerTracesProblems` service, e.g. for a health check.
+- **A broken security setting fails closed.** A dashboard sign-in or network setting that's wrong
+  (a user with an empty password, a `SigningKey` that's too short, an address that isn't one) locks
+  the dashboard: it answers 503 to everyone, and the details are only in the log. A collector API
+  key that's empty, or a network entry that's wrong, makes the collector refuse every request (503).
+- **Settings that only code can make** go in the callbacks, which run after configuration is
+  applied. That covers `OnExportError`, `AttributeJsonOptions` and `OnWriteError`:
+  `.AddExporter(o => o.OnExportError = ex => logger.LogWarning(ex, "Export failed"))`. Lists such as
+  `ExcludePaths` and `AllowedNetworks` keep what configuration lists *and* what code adds.
+- **Durations** are written `hh:mm:ss`, or `d.hh:mm:ss` for days.
+- **Per environment.** Put the shared values in `appsettings.json` and the differences in
+  `appsettings.Production.json`. Arrays merge by position, not by value, so restate a whole list
+  in the environment file rather than adding to it.
+- **Without configuration** everything can be set in code:
+  `AddPowerTraces().AddSqlServer("Main", connectionString).AddDashboard(o => o.Prefix = "/ops")`.
+- **The earlier methods still work**, for apps already using them: `AddPowerTracesXxxExporter`
+  inside `WithTracing`/`WithLogging`, `AddPowerTracesXxxDashboard`, `AddPowerTracesCollector`, and
+  `MapPowerTracesDashboard` / `MapPowerTracesCollector`.
+
+### Keep secrets out of appsettings.json
+
+Connection strings with passwords, dashboard passwords and `SigningKey` shouldn't be committed.
+Leave them empty in `appsettings.json` (as above) and supply them where the app runs. Every
+configuration source fills the same keys:
+
+```
+# Development: user secrets (stored outside the repository)
+dotnet user-secrets set "PowerTraces:Stores:Production:ConnectionString" "Server=...;Password=..."
+dotnet user-secrets set "PowerTraces:Dashboard:Security:Users:admin" "a-strong-password"
+dotnet user-secrets set "PowerTraces:Dashboard:Security:SigningKey" "at-least-32-random-characters..."
+
+# Servers and containers: environment variables (":" becomes "__")
+PowerTraces__Stores__Production__ConnectionString=Server=...;Password=...
+PowerTraces__Dashboard__Security__Users__admin=a-strong-password
+PowerTraces__Dashboard__Security__SigningKey=at-least-32-random-characters...
+PowerTraces__Dashboard__Security__AllowedNetworks__0=10.20.0.0/16
+PowerTraces__Collector__ApiKeys__0=a-long-random-key
+```
+
+Azure Key Vault, AWS Secrets Manager and similar configuration providers work the same way,
+under the same key names.
+
+A user listed with an empty password (a secret that wasn't supplied) locks the dashboard until it's
+filled in from one of these sources, or the user is removed; an empty collector API key turns the
+collector off the same way. Neither ever opens up because a secret is missing.
+
+## Architecture
+
+```
+PowerTraces (abstractions: IStorageWriter, IDashboardStore, options, DTOs)
+  ├── PowerTraces.MSSQL       (SqlServerStorageWriter + SqlServerDashboardStore)
+  ├── PowerTraces.PostgreSQL  (PostgreSqlStorageWriter + PostgreSqlDashboardStore)
+  ├── PowerTraces.MongoDb     (MongoStorageWriter + MongoDashboardStore)
+  ├── PowerTraces.MySQL       (MySqlStorageWriter + MySqlDashboardStore)
+  ├── PowerTraces.Sqlite      (SqliteStorageWriter + SqliteDashboardStore — a local file)
+  ├── PowerTraces.AspNetCore  (app.MapPowerTraces(): maps the parts below that were added)
+  ├── PowerTraces.Dashboard   (depends only on the base package — shows whichever
+  │                          IDashboardStores the provider packages registered)
+  └── PowerTraces.Collector   (depends only on the base package — receives OTLP and writes to
+                             the same registered stores)
+```
+
+Each provider package owns both the write side (used by the OpenTelemetry exporter) and the read
+side (used by the dashboard) for its database. `PowerTraces.Dashboard` never references a specific
+provider package. Each `AddPowerTracesXxxDashboard(...)` registers its `IDashboardStore` in
+dependency injection under a name, and `MapPowerTracesDashboard` shows every registered store, with
+a picker when there's more than one. That's how one dashboard browses several databases, of the
+same kind or different kinds.
+
+## Receiving telemetry from other apps
+
+The exporter writes an app's own telemetry. To collect from other apps and services as well, in
+any language, add [`PowerTraces.Collector`](src/PowerTraces.Collector): it serves OTLP over gRPC and
+HTTP and writes what it receives to the same stores the dashboard shows.
+
+```csharp
+builder.Services.AddPowerTraces(builder.Configuration)
+    .AddSqlServer()
+    .AddDashboard()
+    .AddCollector(o => o.ApiKeys.Add(builder.Configuration["Collector:ApiKey"]!));
+
+app.MapPowerTraces();
+```
+
+Senders then use their standard OTLP exporter (`OTEL_EXPORTER_OTLP_ENDPOINT=http://host:4317`). The
+collector's README covers ports, choosing stores (`SupportedProviders`, `Stores`, the
+`x-powertraces-store` header), API keys and allowed networks.
+
+## Ignoring noisy telemetry
+
+Health checks, polling endpoints and chatty spans can be switched off from the dashboard (a trace's
+or span's **Ignore** button, or the **Ignore rules** page) — no redeploy. Every provider stores the
+rules in its own database, and the exporter applies them before writing:
+
+- a **trace rule** drops every span of a trace whose root span has that name — including child spans
+  that finished (and were exported) before the root did, which are purged once the root arrives;
+- a **span rule** drops spans with that name and keeps the rest of their trace.
+
+Rules take effect on the next export in the process that created them, and within 30 seconds in
+other processes writing to the same database. Telemetry already stored is kept.
+`ExcludePaths` works the same way for a request path: excluding the root excludes its whole
+trace.
+
+## Exceptions with source snapshots
+
+Record an exception with its stack and the code around each line of your app it passed through:
+
+```csharp
+try { ... }
+catch (Exception ex)
+{
+    Activity.Current.RecordExceptionWithSource(ex, snapshotLines: 5, maxFrames: 3);
+    throw;
+}
+```
+
+This writes the standard OpenTelemetry `exception` event (`exception.type`, `exception.message`,
+`exception.stacktrace`, and the span marked as failed), plus `exception.details`: the exception and
+its inner exceptions, each with its stack frames. Up to `maxFrames` frames of your own code per
+exception also get the `snapshotLines` lines of source before and after the line that ran. The
+trace page shows the frames with the code: the line that threw is marked, framework frames are
+folded away, and inner exceptions are listed as "Caused by".
+
+Source is read from the sources embedded in your PDB, or from the `.cs` file if it exists on disk.
+To get snapshots in production, where source files usually aren't deployed, embed the sources:
+
+```xml
+<PropertyGroup>
+  <EmbedAllSources>true</EmbedAllSources>
+</PropertyGroup>
+```
+
+Without either, the frames are still recorded, just without code.
+
+To add snapshots to exceptions that other code records (ASP.NET Core or HttpClient
+instrumentation, OpenTelemetry's own `RecordException`), turn on `CaptureSourceSnapshots`. The
+exporter then reads the frames from each `exception.stacktrace` and attaches the code in the same
+way:
+
+```csharp
+tracing.AddPowerTracesMsSqlExporter(connectionString, o =>
+{
+    o.CaptureSourceSnapshots = true; // off by default
+    o.SourceSnapshotLines = 5;
+    o.SourceSnapshotFrames = 3;
+});
+```
+
+> **Note:** snapshots store your source code in the telemetry database, so anyone who can read
+> that database or open the dashboard can see it. Both ways are opt-in for that reason. The work
+> runs only when an exception is recorded, never for spans that don't fail.
+
+## Replies that say 200 but failed
+
+Some APIs answer `200 OK` and put the failure in the body. Nothing in the trace reports an error,
+so the trace page looks for what happened around each call that answered with a success status,
+without assuming anything about the body's fields:
+
+- the caller failed or threw right after the reply;
+- the caller logged a warning or an error right after the reply;
+- the same request was sent again right after (a retry).
+
+When one of these shows up, the call is marked **Said 200, but failed**: the trace summary blames
+the service that sent the reply, and the call lists the evidence it found and the checks that
+found nothing.
+
+The surest signal is the app's own: mark the span failed where your code reads the reply.
+
+```csharp
+var reply = await http.PostAsJsonAsync("/debit", request);
+var body = await reply.Content.ReadFromJsonAsync<DebitResult>();
+if (body is { IsSuccess: false })
+    Activity.Current.MarkFailed(body.Message, body.ErrorCode);
+```
+
+`MarkFailed` sets the span's status to Error and records `powertraces.failure.reason`,
+`powertraces.failure.code` and `powertraces.failure.source = app`. The Traces page's
+**Marked failed by the app** filter finds these traces.
+
+When response bodies are recorded (as an attribute ending in `response.body`), the trace page also
+compares each reply with the replies the same call gave in the last 30 traces of the same operation
+that didn't fail, from the last 7 days:
+
+- the reply's shape (its JSON paths and value types, whatever the fields are called) against the
+  usual one: fields that are usually there and aren't, and fields that usually aren't there and are;
+- steps that run in at least 80% of those traces and didn't run in this one.
+
+Each flagged reply asks **Yes, it failed** / **This was fine**. The answer is kept in the provider's
+Settings table for that call and that reply shape, so the next reply like it is judged the same way.
+The comparison is built on the dashboard store's search and trace lookups, so it works with every
+provider; the traces it compares with are cached for 5 minutes per operation.
+
+## Attribute key casing
+
+Attribute keys are stored exactly as given, mixed case included, and so are string values: a
+request body captured as its raw JSON text keeps every key as the client sent it. Prefer that when
+you need the body exactly as received.
+
+Values that are .NET objects (a bound request model set as a tag, or logged as `{@Body}`) have
+no original JSON left to keep, so they are serialized. By default this uses ASP.NET Core's web
+settings (camelCase property names, `[JsonPropertyName]` respected, dictionary keys untouched). To
+store them exactly as your API writes them, pass your app's own options:
+
+```csharp
+tracing.AddPowerTracesMsSqlExporter(connectionString, o => o.AttributeJsonOptions = myApiJsonOptions);
+```
+
+## Retention
+
+Every provider can delete old telemetry automatically. The policy is set on the dashboard's
+**Retention** page and stored in the provider's own database, so all apps sharing that database
+follow it:
+
+- how many days to keep **traces** and **logs** (separately);
+- whether to keep **failed traces** and **error logs** regardless of age;
+- **pinned traces** — a trace's **Keep forever** button exempts it, and the logs that belong to it,
+  from retention until it's unpinned.
+
+Retention is off until someone enables it. The app that mounts the dashboard runs the cleanup at startup and then hourly
+(`RetentionSweepInterval` in `MapPowerTracesDashboard`'s `configureUi`; `null` turns it off in
+that app), and **Run cleanup now** runs one on demand. Expired rows are found through the time
+indexes and deleted in batches of 500, so cleanup never holds a long lock on tables the exporter is
+writing to.
+
+## Performance
+
+The trace list reads a per-trace summary maintained on write instead of grouping every span per
+request, only the filters in use reach the query, and totals stop counting at 10,000. On SQL Server
+with 1.2M spans, the trace list went from 2.6 s to 7 ms.
+
+### Trace search
+
+The Traces page has one search box. It finds traces by any word, value or field. JSON request
+and response bodies are searched field by field, e.g. `http.request.body.customer.email = sara@acme.io`.
+
+- `declined` — a word anywhere in the trace (span names, attributes, events, bodies); three
+  characters or more match by prefix.
+- `"card declined"` — every word of the phrase; `-health` — must not contain.
+- `key=value`, `key!=value`, `key~words` — a field equals / doesn't equal a value / has words.
+  Keys include `span.name` and paths inside JSON attributes.
+- Endpoint, status, service and duration filters in the side panel, with counts.
+- Each result shows which field matched.
+
+Searches go through a search index written next to the spans, so a search costs about as much as
+the number of matching traces, not the number of spans in the time range. On 100,000 traces, a
+search for a customer's email inside the request body went from about 1 s (PostgreSQL) and 22 s
+(MariaDB) to under 40 ms. How each database keeps the index:
+
+| Database | Search index |
+|---|---|
+| PostgreSQL | a `tsvector` column on the trace summary, GIN-indexed |
+| MySQL / MariaDB | a FULLTEXT-indexed column on the trace summary |
+| SQL Server | a `SearchTerms` table clustered on (term, time, trace), page-compressed, trace ids as `BINARY(16)` |
+| SQLite | a `SearchTerms` table clustered on (term, time, trace) |
+| MongoDB | a multikey-indexed term array on each trace document |
+
+Large span attribute and event JSON is stored Brotli-compressed, which offsets most of the index.
+On 100,000 test traces, the whole database was 17% larger than with the previous version on
+PostgreSQL, 5% on MariaDB and 4% on SQL Server. Because of the compression, read span attributes
+through the dashboard, not with the database's JSON functions.
+
+On SQL Server, a deleted trace's search terms are removed by the retention sweep instead of with the
+trace; searches never match them. Traces written before the index existed are indexed in the
+background, newest first, by the app that mounts the dashboard.
+
+Log attribute filters still read each log row's attribute JSON, so narrow them with a time range,
+service or severity on large tables. The attribute picker reads a small `AttributeKeys` table that
+lists every key ever written, including fields found inside JSON bodies.
+
+## Upgrading from Acumency
+
+This project was previously published as `Acumency.*`. Package IDs, namespaces and APIs moved from
+`Acumency` to `PowerTraces` — e.g. `Acumency.MSSQL` → `PowerTraces.MSSQL`,
+`AddAcumencyMsSqlExporter` → `AddPowerTracesMsSqlExporter`, `MapAcumencyDashboard` →
+`MapPowerTracesDashboard`, `AcumencyDatabaseProvider` → `PowerTracesDatabaseProvider`.
+
+The default schema (collection prefix for MongoDB) changed from `acumency` to `powertraces`. To keep
+reading and writing existing data, set it explicitly on both sides:
+
+```csharp
+tracing.AddPowerTracesMsSqlExporter(connectionString, o => o.Schema = "acumency");
+builder.Services.AddPowerTracesMsSqlDashboard(connectionString, o => o.Schema = "acumency");
+```
+
+The new tables are created, and the trace summaries backfilled from existing data, automatically
+on the first start.
+
+## Repository layout
+
+```
+src/
+  PowerTraces/               core library
+  PowerTraces.MSSQL/         SQL Server provider
+  PowerTraces.PostgreSQL/    PostgreSQL provider
+  PowerTraces.MongoDb/       MongoDB provider
+  PowerTraces.MySQL/         MySQL/MariaDB provider
+  PowerTraces.Sqlite/        SQLite provider (a local file, no database server)
+  PowerTraces.Dashboard/     dashboard UI + API (React SPA in ClientWeb/, embedded at build time)
+samples/
+  PowerTraces.SampleApp/     minimal end-to-end example (SQL Server)
+```
+
+## Building
+
+Requires the **.NET 10 SDK** (the code uses C# 14 for every target, including the older ones). It
+builds every target framework above; the reference packs for the older ones are downloaded from
+NuGet automatically, so no older SDKs need to be installed.
+
+```
+dotnet build PowerTraces.sln
+```
+
+The dashboard's React SPA is checked into `src/PowerTraces.Dashboard/wwwroot/` as a built artifact, so
+a plain `dotnet build`/`dotnet pack` doesn't need Node/Yarn installed. To rebuild it after changing
+`ClientWeb/`:
+
+```
+cd src/PowerTraces.Dashboard/ClientWeb
+yarn install
+yarn build
+```
+
+## Trying it locally
+
+`docker-compose.yml` at the repo root starts a local SQL Server instance matching the sample app's
+default connection string:
+
+```
+docker compose up -d
+dotnet run --project samples/PowerTraces.SampleApp
+```
+
+## Packing
+
+```
+dotnet pack PowerTraces.sln -c Release
+```
+
+Produces `.nupkg`/`.snupkg` files for the seven packages under `nupkgs/` (only the packages under
+`src/` — the sample app isn't packed).
+
+## Publishing
+
+[`.github/workflows/publish.yml`](.github/workflows/publish.yml) builds the dashboard frontend,
+packs every package, and pushes to nuget.org — triggered manually from the Actions tab (never on
+push/PR, since publishing isn't reversible). Optionally pass a `version` to publish something other
+than whatever's committed in `src/Directory.Build.props`, or `dry_run: true` to pack and upload the
+`.nupkg`/`.snupkg` files as a workflow artifact without pushing.
+
+Authentication is [Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
+(OIDC) — no long-lived NuGet API key is stored in this repo. One-time setup:
+
+1. On nuget.org: sign in → your username → **Trusted Publishing** → add a policy with
+   **Repository Owner**/**Repository** set to this repo and **Workflow File** set to `publish.yml`
+   (the filename only, not the full path). Leave **Environment** blank, or set it to `release` to
+   match the workflow's `environment: release`.
+2. In this repo: add a `NUGET_USER` repository secret (Settings → Secrets and variables → Actions)
+   set to your nuget.org username (profile name, not your email).
+
+A freshly created policy on a private repo starts in a 7-day "pending full activation" window —
+the first successful publish makes it permanent.
+
+## License
+
+[PowerTraces Free License](LICENSE): free for any use, including commercial use. You may use the library and ship it unmodified inside your applications, configure it, and implement its public interfaces in your own code. You may not modify it, publish changed copies, or redistribute it on its own. Versions before 2.0.0 are MIT.
