@@ -2,7 +2,7 @@
 
 A .NET library that exports [OpenTelemetry](https://opentelemetry.io/) traces and logs straight to
 a database via a connection string, plus an embedded UI to browse them — no collector process, no
-EF Core, no migrations. Point it at SQL Server, PostgreSQL, MongoDB, or MySQL and it creates its
+EF Core, no migrations. Point it at SQL Server, PostgreSQL, MongoDB, MySQL, SQLite or ClickHouse and it creates its
 own tables/collections on first use.
 
 ```csharp
@@ -29,6 +29,7 @@ filterable log stream, ignore rules and retention — in a light or dark theme.
 | [`PowerTraces.MongoDb`](src/PowerTraces.MongoDb) | MongoDB provider |
 | [`PowerTraces.MySQL`](src/PowerTraces.MySQL) | MySQL / MariaDB provider |
 | [`PowerTraces.Sqlite`](src/PowerTraces.Sqlite) | SQLite provider — a local file, no database server |
+| [`PowerTraces.ClickHouse`](src/PowerTraces.ClickHouse) | ClickHouse provider — for large volumes; retention through ClickHouse's own TTL |
 | [`PowerTraces.Dashboard`](src/PowerTraces.Dashboard) | Embedded traces/logs viewer UI + query API |
 | [`PowerTraces.Collector`](src/PowerTraces.Collector) | OTLP receiver (gRPC and HTTP): other apps send their traces and logs, and they're written to the same stores |
 | [`PowerTraces.Abp`](src/PowerTraces.Abp) | Service tracing for [ABP Framework](https://abp.io) apps, through ABP's own interceptors |
@@ -42,10 +43,11 @@ install instructions and a quick-start snippet.
 
 | Package | Target frameworks | Runs on |
 |---|---|---|
-| `PowerTraces` and every provider package | `netstandard2.1`, `net8.0` | .NET 5 and later (plus .NET Core 3.x, Mono, Unity — anything that implements .NET Standard 2.1) |
+| `PowerTraces` and every provider package except ClickHouse | `netstandard2.1`, `net8.0` | .NET 5 and later (plus .NET Core 3.x, Mono, Unity — anything that implements .NET Standard 2.1) |
 | `PowerTraces.Dashboard`, `PowerTraces.AspNetCore` | `net6.0`, `net7.0`, `net8.0`, `net9.0`, `net10.0`, `net11.0` | ASP.NET Core 6 and later |
 | `PowerTraces.Collector` | `net8.0`, `net9.0`, `net10.0`, `net11.0` | ASP.NET Core 8 and later (the gRPC server's minimum) |
 | `PowerTraces.Abp` | `net8.0`, `net9.0`, `net10.0`, `net11.0` | ABP 8 and later (each build against the ABP version for that .NET) |
+| `PowerTraces.ClickHouse` | `net8.0` | .NET 8 and later (the ClickHouse driver has no .NET Standard build) |
 
 Apps on .NET 8 or later get the `net8.0` build, which uses the framework's own APIs; older runtimes
 get the `netstandard2.1` build, which has small built-in fallbacks for the APIs they lack. The
@@ -94,7 +96,7 @@ app.MapPowerTraces();      // maps the dashboard and the collector, whichever we
 | Method | Package | What it adds |
 |---|---|---|
 | `AddPowerTraces(configuration)` | `PowerTraces` | The builder. Reads the `PowerTraces` section. |
-| `.AddSqlServer()`, `.AddPostgreSql()`, `.AddMySql()`, `.AddMongoDb()`, `.AddSqlite()` | that database's package | The stores of that kind, from configuration, or one in code: `.AddSqlServer("Main", connectionString)`. |
+| `.AddSqlServer()`, `.AddPostgreSql()`, `.AddMySql()`, `.AddMongoDb()`, `.AddSqlite()`, `.AddClickHouse()` | that database's package | The stores of that kind, from configuration, or one in code: `.AddSqlServer("Main", connectionString)`. |
 | `.AddExporter(o => ...)` | `PowerTraces` | Writes this app's traces and logs to the stores. It joins the app's OpenTelemetry setup by itself: no `AddPowerTracesXxxExporter` inside `WithTracing`/`WithLogging`. |
 | `.AddBodyCapture()`, `.AddHeaderCapture()`, `.AddUserCapture()` | `PowerTraces.AspNetCore` | Record request and response bodies, headers and the signed-in user's claims on spans, for requests the app receives and calls it makes (see its [README](src/PowerTraces.AspNetCore)). |
 | `.AddSourceSnapshots(o => ...)` | `PowerTraces` | Adds the code around each line to every exception the app records, whatever the spans are sent with (see [Exceptions with source snapshots](#exceptions-with-source-snapshots)). |
@@ -156,7 +158,7 @@ Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeader
 
 | Key | What it holds |
 |---|---|
-| `Stores` | One entry per database, by name: `Provider` (`SqlServer`, `PostgreSql`, `MySql`, `MongoDb`, `Sqlite`), `ConnectionString` (or `ConnectionStrings:<name>`), optionally `Schema` and `MaxConcurrentQueries`. The name is what the dashboard's source picker shows. |
+| `Stores` | One entry per database, by name: `Provider` (`SqlServer`, `PostgreSql`, `MySql`, `MongoDb`, `Sqlite`, `ClickHouse`), `ConnectionString` (or `ConnectionStrings:<name>`), optionally `Schema` and `MaxConcurrentQueries`. The name is what the dashboard's source picker shows. |
 | `ConnectionString` | With a single database, instead of `Stores`: `"PowerTraces": { "ConnectionString": "..." }` and `.AddSqlServer()` registers one store. `ConnectionStrings:PowerTraces` works too. SQLite without either uses a local `powertraces.db`. |
 | `Schema` | The schema for every store (a collection-name prefix on MongoDB). Default `powertraces`. |
 | `Exporter` | `PowerTracesExporterOptions`: `Stores` (which stores this app writes to; default all), `ExcludePaths`, `CommandTimeoutSeconds`, `CaptureSourceSnapshots`, `SourceSnapshotLines`, `SourceSnapshotFrames`. |
@@ -251,6 +253,7 @@ PowerTraces (abstractions: IStorageWriter, IDashboardStore, options, DTOs)
   ├── PowerTraces.MongoDb     (MongoStorageWriter + MongoDashboardStore)
   ├── PowerTraces.MySQL       (MySqlStorageWriter + MySqlDashboardStore)
   ├── PowerTraces.Sqlite      (SqliteStorageWriter + SqliteDashboardStore — a local file)
+  ├── PowerTraces.ClickHouse  (ClickHouseStorageWriter + ClickHouseDashboardStore)
   ├── PowerTraces.AspNetCore  (app.MapPowerTraces(): maps the parts below that were added)
   ├── PowerTraces.Dashboard   (depends only on the base package — shows whichever
   │                          IDashboardStores the provider packages registered)
@@ -508,6 +511,10 @@ that app), and **Run cleanup now** runs one on demand. Expired rows are found th
 indexes and deleted in batches of 500, so cleanup never holds a long lock on tables the exporter is
 writing to.
 
+ClickHouse has no cleanup to run: each row is written with the time it expires, and ClickHouse's
+TTL deletes it then. Saving the policy, pinning and unpinning set that time again on the rows
+already stored, in the background; see the [ClickHouse README](src/PowerTraces.ClickHouse#retention).
+
 ## Performance
 
 The trace list reads a per-trace summary maintained on write instead of grouping every span per
@@ -539,6 +546,7 @@ search for a customer's email inside the request body went from about 1 s (Postg
 | SQL Server | a `SearchTerms` table clustered on (term, time, trace), page-compressed, trace ids as `BINARY(16)` |
 | SQLite | a `SearchTerms` table clustered on (term, time, trace) |
 | MongoDB | a multikey-indexed term array on each trace document |
+| ClickHouse | a `SearchTerms` table ordered by (term, time, trace), expiring with the trace |
 
 Large span attribute and event JSON is stored Brotli-compressed, which offsets most of the index.
 On 100,000 test traces, the whole database was 17% larger than with the previous version on
@@ -581,6 +589,7 @@ src/
   PowerTraces.MongoDb/       MongoDB provider
   PowerTraces.MySQL/         MySQL/MariaDB provider
   PowerTraces.Sqlite/        SQLite provider (a local file, no database server)
+  PowerTraces.ClickHouse/    ClickHouse provider
   PowerTraces.Dashboard/     dashboard UI + API (React SPA in ClientWeb/, embedded at build time)
   PowerTraces.Collector/     OTLP receiver
   PowerTraces.AspNetCore/    MapPowerTraces(), body/header/user capture

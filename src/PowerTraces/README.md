@@ -17,6 +17,7 @@ provider packages:
 | [`PowerTraces.MongoDb`](https://www.nuget.org/packages/PowerTraces.MongoDb) | MongoDB |
 | [`PowerTraces.MySQL`](https://www.nuget.org/packages/PowerTraces.MySQL) | MySQL / MariaDB |
 | [`PowerTraces.Sqlite`](https://www.nuget.org/packages/PowerTraces.Sqlite) | SQLite (a local file, no database server) |
+| [`PowerTraces.ClickHouse`](https://www.nuget.org/packages/PowerTraces.ClickHouse) | ClickHouse (large volumes; retention through ClickHouse's TTL) |
 
 And to see what's collected, add [`PowerTraces.Dashboard`](https://www.nuget.org/packages/PowerTraces.Dashboard)
 — an embedded traces/logs viewer UI you mount with one line.

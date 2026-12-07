@@ -107,6 +107,7 @@ public static class PowerTracesConnectionStrings
         PowerTracesDatabaseProvider.PostgreSql => "Host=host;Database=db;Username=user;Password=...",
         PowerTracesDatabaseProvider.MySql => "Server=host;Database=db;User=user;Password=...",
         PowerTracesDatabaseProvider.MongoDb => "mongodb://user:password@host:27017/db",
+        PowerTracesDatabaseProvider.ClickHouse => "Host=host;Port=8123;Username=user;Password=...",
         _ => "Key=value;Key=value;...",
     };
 }

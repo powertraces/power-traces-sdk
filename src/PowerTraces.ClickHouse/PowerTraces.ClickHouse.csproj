@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- ClickHouse.Driver ships net6.0+ builds only, so this package has no netstandard2.1 build. -->
+    <TargetFrameworks>net8.0</TargetFrameworks>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PackageId>PowerTraces.ClickHouse</PackageId>
+    <Description>ClickHouse provider for PowerTraces — exports traces/logs
+      straight to ClickHouse via connection string, no EF Core, tables created automatically,
+      retention enforced by ClickHouse's own TTL.</Description>
+    <PackageTags>opentelemetry;telemetry;tracing;logging;clickhouse;observability</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15" />
+    <PackageReference Include="ClickHouse.Driver" Version="1.7.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PowerTraces\PowerTraces.csproj" />
+  </ItemGroup>
+
+</Project>
