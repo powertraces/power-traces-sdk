@@ -41,6 +41,13 @@ each of the app's own lines. `.AddSourceSnapshots()` on `AddPowerTraces(...)` (o
 `Activity.AddException`, including the instrumentation's. Both work without a database package, so
 an app that sends its telemetry over OTLP to PowerTraces.Collector gets them too.
 
+## Tracing your own services
+
+`.AddServiceTracing<T>()` on `AddPowerTraces(...)` records a span for every call to the services
+in `T`'s assembly, through their interfaces (`IOrderService.PlaceAsync`), with failures and,
+optionally, arguments. Call it once per assembly, after registering the services; see the
+[main README](https://github.com/powertraces/power-traces-sdk#tracing-your-own-services).
+
 ## Extending to another database
 
 Implement `IStorageWriter` (write side) and, if you also want dashboard support, `IDashboardStore`
