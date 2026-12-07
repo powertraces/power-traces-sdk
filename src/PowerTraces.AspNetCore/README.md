@@ -104,37 +104,42 @@ bodies.
 
 ## The user
 
-`.AddUserCapture(o => ...)` records who made each request the app receives, once the request has
-run (so after authentication): `user.id`, `user.name`, `user.email` and `user.roles`.
+Records the signed-in user's claims on the span of each request the app receives, once the
+request has run (so after authentication). Each claim becomes `user.<claim>`: the claim's type, or
+its last part when the type is a URI. A claim with several values becomes a list.
 
-By default they're read from the signed-in user's claims:
-
-| Setting | Default claims |
+| Claim | Attribute |
 |---|---|
-| `IdClaims` | `sub`, `nameidentifier`, `oid`, `uid` (the first found) |
-| `NameClaims` | `name`, `preferred_username`, `unique_name`, then the identity's name |
-| `EmailClaims` | `email`, `upn` |
-| `RoleClaims` | `role`, `roles` (all of them) |
+| `sub` = `u-42` | `user.sub` = `u-42` |
+| `http://schemas.microsoft.com/ws/2008/06/identity/claims/role` = `admin`, `ops` | `user.role` = [`admin`, `ops`] |
+| `tenant` = `acme` | `user.tenant` = `acme` |
 
-`CaptureId`, `CaptureName`, `CaptureEmail` and `CaptureRoles` (all `true`) turn each one off.
+There are two ways to add it.
 
-Or work it out yourself with a resolver; return `null` to record no user:
+**Every claim, except the ones you hide:**
 
 ```csharp
-.AddUserCapture(o => o.Resolver = context =>
-{
-    var user = PowerTracesUser.FromClaims(context.User);   // the default, to add to
-    if (user is not null && context.Request.Headers.TryGetValue("X-Tenant", out var tenant))
-    {
-        user.Attributes["tenant.id"] = tenant.ToString();
-    }
-
-    return user;
-});
+.AddUserCapture(o => o.HiddenClaims.Add("password_hash"))
 ```
 
-A resolver that throws records no user for that request; the problem is reported, and the
-request goes on.
+```json
+"UserCapture": { "HiddenClaims": [ "emailaddress", "phone_number" ] }
+```
+
+`HiddenClaims` matches a claim's full type or its last part, ignoring case. It's empty by default,
+so every claim is recorded: hide what shouldn't be stored.
+
+**The claims your resolver returns:**
+
+```csharp
+.AddUserCapture(context => context.User.Identity?.IsAuthenticated == true
+    ? [new Claim("sub", context.User.FindFirst("sub")!.Value), new Claim("tenant", TenantOf(context))]
+    : null)
+```
+
+Everything it returns is recorded as it is; nothing is hidden, so the resolver decides what's
+stored. Return `null` or nothing to record no user. A resolver that throws records no user for that
+request; the problem is reported, and the request goes on.
 
 ## License
 
