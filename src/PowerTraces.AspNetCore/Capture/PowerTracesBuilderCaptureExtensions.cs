@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -79,19 +80,37 @@ public static class PowerTracesBuilderCaptureExtensions
         configure?.Invoke(options);
 
         var hidden = new HashSet<string>(options.HiddenClaims.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()), StringComparer.OrdinalIgnoreCase);
-        Setup(builder).User = context => context.User.Claims.Where(c => !UserClaims.IsHidden(c, hidden));
+        Setup(builder).User = context => new ValueTask<IEnumerable<Claim>?>(context.User.Claims.Where(c => !UserClaims.IsHidden(c, hidden)));
         return builder;
     }
 
-    /// <summary>Records the claims <paramref name="resolver"/> returns on the span of each request
+    /// <summary>Records the claims <typeparamref name="TResolver"/> returns on the span of each
+    /// request the app receives, as <c>user.&lt;claim&gt;</c>, once the request has run (so after
+    /// authentication). The resolver comes from the request's services, so it can use the app's own;
+    /// it's registered as scoped unless the app registered it already. Everything it returns is
+    /// recorded as it is: nothing is hidden. Calling this, or <c>AddUserCapture(...)</c>, again
+    /// replaces the resolver.</summary>
+    public static PowerTracesBuilder AddUserCapture<TResolver>(this PowerTracesBuilder builder)
+        where TResolver : class, IPowerTracesUserResolver
+    {
+        builder.Services.TryAddScoped<TResolver>();
+        Setup(builder).User = context => context.RequestServices.GetRequiredService<TResolver>().ResolveAsync(context);
+        return builder;
+    }
+
+    /// <summary>Obsolete: a lambda here is easily taken for the options overload, which makes
+    /// IntelliSense and compiler errors confusing. Use <see cref="AddUserCapture{TResolver}"/>.
+    /// Records the claims <paramref name="resolver"/> returns on the span of each request
     /// the app receives, as <c>user.&lt;claim&gt;</c>, once the request has run (so after
     /// authentication). Everything it returns is recorded as it is: nothing is hidden, so leave out
     /// what shouldn't be stored. Return <see langword="null"/> or nothing to record no user. A
     /// resolver that throws records no user for that request; the problem is reported.</summary>
+    [Obsolete("Use AddUserCapture<TResolver>() with a class implementing IPowerTracesUserResolver. A lambda here is easily taken for the options overload.")]
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static PowerTracesBuilder AddUserCapture(this PowerTracesBuilder builder, Func<HttpContext, IEnumerable<Claim>?> resolver)
     {
         ArgumentNullException.ThrowIfNull(resolver);
-        Setup(builder).User = resolver;
+        Setup(builder).User = context => new ValueTask<IEnumerable<Claim>?>(resolver(context));
         return builder;
     }
 
