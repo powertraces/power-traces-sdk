@@ -100,13 +100,27 @@ export const createUser = (username: string, password: string) => api.post("api/
 export const setUserPassword = (username: string, password: string) => api.put(`api/admin/users/${encodeURIComponent(username)}/password`, { password })
 export const deleteUser = (username: string) => api.delete(`api/admin/users/${encodeURIComponent(username)}`)
 
-export interface ApiKey {
+export type ApiKey = {
   id: string
   name: string
   /** The key's first characters, to tell keys apart. */
   prefix: string
   createdAt: string
   createdBy: string | null
+} & ApiKeySettings
+
+export type Signal = "traces" | "logs"
+
+/** How a key may be used. A frontend key must have sites and signals, and has a rate limit; a
+ * server key has no sites and may send every signal. */
+export interface ApiKeySettings {
+  frontend: boolean
+  /** The sites a frontend key is accepted from (e.g. app.example.com). */
+  hosts: string[]
+  /** What the key may send. */
+  signals: Signal[]
+  /** Most requests a minute; null: no limit. */
+  requestsPerMinute: number | null
 }
 
 export interface CreatedApiKey {
@@ -116,7 +130,10 @@ export interface CreatedApiKey {
 }
 
 export const getApiKeys = (opts?: RequestOptions) => api.get<ApiKey[]>("api/admin/api-keys", { signal: opts?.signal }).then((r) => r.data)
-export const createApiKey = (name: string) => api.post<CreatedApiKey>("api/admin/api-keys", { name }).then((r) => r.data)
+export const createApiKey = (name: string, settings: ApiKeySettings) =>
+  api.post<CreatedApiKey>("api/admin/api-keys", { name, ...settings }).then((r) => r.data)
+export const updateApiKey = (id: string, settings: ApiKeySettings) =>
+  api.put<ApiKey>(`api/admin/api-keys/${id}`, settings).then((r) => r.data)
 export const deleteApiKey = (id: string) => api.delete(`api/admin/api-keys/${id}`)
 
 /** Every read takes React Query's abort signal (functions passed directly as `queryFn` receive it

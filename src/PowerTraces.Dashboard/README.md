@@ -115,6 +115,13 @@ Admins see two more pages:
 - **API keys.** Create the keys apps present when they send telemetry to the
   [collector](../PowerTraces.Collector), and revoke them. A new key is shown once, to copy; only
   its first characters are kept in readable form.
+  - A **server** key works from any sender.
+  - A **frontend** key, for a web app that sends from the browser, needs the sites it's used from
+    (`app.example.com`, `localhost:5173`, `*.example.com`). It also needs what it may send (traces,
+    logs or both; traces by default) and a rate limit (60 requests a minute by default).
+
+  Any key can have a rate limit. Change a key's settings later with **Edit**; the key itself
+  stays the same.
 
 Both are kept in a store's Settings table, which every built-in database has, so nothing is added
 to the configuration and every server sharing the database sees the same users and keys (within

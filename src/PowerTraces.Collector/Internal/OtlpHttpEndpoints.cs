@@ -11,7 +11,8 @@ namespace PowerTraces.Collector.Internal;
 
 /// <summary>OTLP/HTTP: <c>POST /v1/traces</c> and <c>POST /v1/logs</c>, as binary protobuf
 /// (<c>application/x-protobuf</c>) or JSON (<c>application/json</c>), optionally gzip-compressed.
-/// The response uses the request's encoding.</summary>
+/// The response uses the request's encoding. Browsers may send from the sites API keys are limited
+/// to (see <see cref="PowerTraces.Dashboard.Accounts.ApiKeyHosts"/>): those get CORS answers.</summary>
 internal static class OtlpHttpEndpoints
 {
     private static readonly JsonParser Parser = new(JsonParser.Settings.Default.WithIgnoreUnknownFields(true));
@@ -24,6 +25,7 @@ internal static class OtlpHttpEndpoints
             builders.Add(group.MapPost("/v1/traces", (Func<HttpContext, Task<IResult>>)(context => HandleAsync(
                 context, handler, ExportTraceServiceRequest.Parser,
                 async request => await handler.ExportTracesAsync(request, context).ConfigureAwait(false)))));
+            builders.Add(group.MapMethods("/v1/traces", ["OPTIONS"], (Func<HttpContext, Task<IResult>>)(context => PreflightAsync(context, handler))));
         }
 
         if (handler.Options.AcceptLogs)
@@ -31,6 +33,41 @@ internal static class OtlpHttpEndpoints
             builders.Add(group.MapPost("/v1/logs", (Func<HttpContext, Task<IResult>>)(context => HandleAsync(
                 context, handler, ExportLogsServiceRequest.Parser,
                 async request => await handler.ExportLogsAsync(request, context).ConfigureAwait(false)))));
+            builders.Add(group.MapMethods("/v1/logs", ["OPTIONS"], (Func<HttpContext, Task<IResult>>)(context => PreflightAsync(context, handler))));
+        }
+    }
+
+    /// <summary>A browser asking whether it may send (CORS preflight): yes only from a site an API
+    /// key is limited to. No cookies are involved (the key is the credential), so credentials are
+    /// never allowed.</summary>
+    private static async Task<IResult> PreflightAsync(HttpContext context, CollectorHandler handler)
+    {
+        var origin = context.Request.Headers["Origin"].ToString();
+        context.Response.Headers["Vary"] = "Origin";
+        if (origin.Length == 0 || !await handler.AllowsBrowserOriginAsync(origin, context.RequestAborted).ConfigureAwait(false))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var requested = context.Request.Headers["Access-Control-Request-Headers"].ToString();
+        context.Response.Headers["Access-Control-Allow-Origin"] = origin;
+        context.Response.Headers["Access-Control-Allow-Methods"] = "POST";
+        context.Response.Headers["Access-Control-Allow-Headers"] = requested.Length > 0
+            ? requested
+            : "content-type, content-encoding, x-api-key, authorization" + (string.IsNullOrEmpty(handler.Options.StoreHeader) ? "" : ", " + handler.Options.StoreHeader);
+        context.Response.Headers["Access-Control-Max-Age"] = "600";
+        return Results.NoContent();
+    }
+
+    /// <summary>Lets the browser read the answer (including a refusal) when it comes from a site an
+    /// API key is limited to.</summary>
+    private static async Task AllowBrowserAsync(HttpContext context, CollectorHandler handler)
+    {
+        var origin = context.Request.Headers["Origin"].ToString();
+        if (origin.Length > 0 && await handler.AllowsBrowserOriginAsync(origin, context.RequestAborted).ConfigureAwait(false))
+        {
+            context.Response.Headers["Access-Control-Allow-Origin"] = origin;
+            context.Response.Headers["Vary"] = "Origin";
         }
     }
 
@@ -40,6 +77,7 @@ internal static class OtlpHttpEndpoints
         where TRequest : IMessage<TRequest>, new()
         where TResponse : class, IMessage<TResponse>
     {
+        await AllowBrowserAsync(context, handler).ConfigureAwait(false);
         var contentType = context.Request.ContentType ?? "";
         var json = contentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase);
         if (!json && !contentType.StartsWith("application/x-protobuf", StringComparison.OrdinalIgnoreCase))
@@ -73,9 +111,10 @@ internal static class OtlpHttpEndpoints
 
             return Results.Text(result.Error, statusCode: result.Outcome switch
             {
-                CollectorOutcome.Forbidden => StatusCodes.Status403Forbidden,
+                CollectorOutcome.Forbidden or CollectorOutcome.WrongSite => StatusCodes.Status403Forbidden,
                 CollectorOutcome.Unauthenticated => StatusCodes.Status401Unauthorized,
                 CollectorOutcome.BadRequest => StatusCodes.Status400BadRequest,
+                CollectorOutcome.RateLimited => StatusCodes.Status429TooManyRequests,
                 _ => StatusCodes.Status503ServiceUnavailable,
             });
         }
