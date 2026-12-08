@@ -297,10 +297,10 @@ internal sealed class DashboardSecurity
             Results.Ok(await accounts.ListApiKeysAsync(context.RequestAborted).ConfigureAwait(false)))));
 
         protectedApi.MapPost("/admin/api-keys", (NewApiKeyRequest request, HttpContext context) => AsAdminAsync(context, async accounts =>
-            Results.Ok(await accounts.CreateApiKeyAsync(request.Name ?? "", request.Hosts, Username(context), context.RequestAborted).ConfigureAwait(false))));
+            Results.Ok(await accounts.CreateApiKeyAsync(request.Name ?? "", request.Settings(), Username(context), context.RequestAborted).ConfigureAwait(false))));
 
-        protectedApi.MapPut("/admin/api-keys/{id:guid}/hosts", (Guid id, ApiKeyHostsRequest request, HttpContext context) => AsAdminAsync(context, async accounts =>
-            Results.Ok(await accounts.SetApiKeyHostsAsync(id, request.Hosts, context.RequestAborted).ConfigureAwait(false))));
+        protectedApi.MapPut("/admin/api-keys/{id:guid}", (Guid id, ApiKeySettingsRequest request, HttpContext context) => AsAdminAsync(context, async accounts =>
+            Results.Ok(await accounts.UpdateApiKeyAsync(id, request.Settings(), context.RequestAborted).ConfigureAwait(false))));
 
         protectedApi.MapDelete("/admin/api-keys/{id:guid}", (Guid id, HttpContext context) => AsAdminAsync(context, async accounts =>
         {
@@ -604,9 +604,15 @@ internal sealed class DashboardSecurity
 
     internal sealed record SetPasswordRequest(string? Password);
 
-    internal sealed record NewApiKeyRequest(string? Name, List<string>? Hosts);
+    internal sealed record NewApiKeyRequest(string? Name, bool Frontend, List<string>? Hosts, List<string>? Signals, int? RequestsPerMinute)
+    {
+        public ApiKeySettings Settings() => new(Frontend, Hosts, Signals, RequestsPerMinute);
+    }
 
-    internal sealed record ApiKeyHostsRequest(List<string>? Hosts);
+    internal sealed record ApiKeySettingsRequest(bool Frontend, List<string>? Hosts, List<string>? Signals, int? RequestsPerMinute)
+    {
+        public ApiKeySettings Settings() => new(Frontend, Hosts, Signals, RequestsPerMinute);
+    }
 
     private sealed record UsersResponse(IReadOnlyList<string> Admins, IReadOnlyList<DashboardUserDto> Users);
 

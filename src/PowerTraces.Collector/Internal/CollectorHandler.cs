@@ -18,8 +18,11 @@ internal enum CollectorOutcome
     Forbidden,
     /// <summary>No API key, or a wrong one.</summary>
     Unauthenticated,
-    /// <summary>A key limited to certain sites, sent from another (or from no site).</summary>
+    /// <summary>A frontend key sent from a site it isn't for (or from no site), or with telemetry
+    /// it may not send.</summary>
     WrongSite,
+    /// <summary>The key's rate limit is used up for now.</summary>
+    RateLimited,
     /// <summary>The store header names a store this collector doesn't write to.</summary>
     BadRequest,
     /// <summary>Every store failed; the sender should retry.</summary>
@@ -47,6 +50,7 @@ internal sealed class CollectorHandler
     // be read for a while, so senders aren't turned away because of it. Null until read once.
     private ApiKeyIndex? _storedKeys;
     private DateTime _retryStoredKeysAt;
+    private readonly KeyRateLimiter _rateLimiter = new();
 
     public CollectorHandler(PowerTracesCollectorOptions options, CollectorStores stores, IServiceProvider services)
     {
@@ -77,7 +81,7 @@ internal sealed class CollectorHandler
 
     public async Task<CollectorResult<ExportTraceServiceResponse>> ExportTracesAsync(ExportTraceServiceRequest request, HttpContext context)
     {
-        var (refused, stores) = await CheckAsync(context).ConfigureAwait(false);
+        var (refused, stores) = await CheckAsync(context, ApiKeySignals.Traces).ConfigureAwait(false);
         if (refused is { } r)
         {
             return new(r.Outcome, null, r.Error);
@@ -107,7 +111,7 @@ internal sealed class CollectorHandler
 
     public async Task<CollectorResult<ExportLogsServiceResponse>> ExportLogsAsync(ExportLogsServiceRequest request, HttpContext context)
     {
-        var (refused, stores) = await CheckAsync(context).ConfigureAwait(false);
+        var (refused, stores) = await CheckAsync(context, ApiKeySignals.Logs).ConfigureAwait(false);
         if (refused is { } r)
         {
             return new(r.Outcome, null, r.Error);
@@ -125,8 +129,9 @@ internal sealed class CollectorHandler
             : new(CollectorOutcome.Ok, new ExportLogsServiceResponse(), null);
     }
 
-    /// <summary>Network, then API key, then the store header. Null when the request may go on.</summary>
-    private async Task<((CollectorOutcome Outcome, string Error)? Refused, IReadOnlyList<CollectorStore>? Stores)> CheckAsync(HttpContext context)
+    /// <summary>Network, then API key (and, for a key with settings, its site, signals and rate
+    /// limit), then the store header. Null when the request may go on.</summary>
+    private async Task<((CollectorOutcome Outcome, string Error)? Refused, IReadOnlyList<CollectorStore>? Stores)> CheckAsync(HttpContext context, string signal)
     {
         if (_options.DisabledReason is not null || _stores.All.Count == 0)
         {
@@ -152,10 +157,21 @@ internal sealed class CollectorHandler
             }
             else if (stored?.Find(hash) is { } key)
             {
-                // A key limited to certain sites is only good from them (see ApiKeyHosts).
-                if (!ApiKeyHosts.Allows(key.Hosts, RequestOrigin(context.Request)))
+                // A frontend key is only good from its sites (see ApiKeyHosts), for what it may send.
+                if (key.Frontend && !ApiKeyHosts.Allows(key.Hosts, RequestOrigin(context.Request)))
                 {
                     return ((CollectorOutcome.WrongSite, "This API key can't be used from this site."), null);
+                }
+
+                if (!key.AllowsSignal(signal))
+                {
+                    return ((CollectorOutcome.WrongSite, $"This API key may not send {signal}."), null);
+                }
+
+                if (key.RequestsPerMinute is { } limit && !_rateLimiter.TryAcquire(key.Id, limit, out var retryAfter))
+                {
+                    context.Response.Headers["Retry-After"] = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return ((CollectorOutcome.RateLimited, $"This API key's limit of {limit} requests a minute is used up. Try again later."), null);
                 }
 
                 matches = true;
@@ -182,8 +198,8 @@ internal sealed class CollectorHandler
     }
 
     /// <summary>Whether a browser on <paramref name="origin"/> may send here (CORS): only when a
-    /// key added on the dashboard is limited to that site. Keys without sites are for servers, so
-    /// they don't open the collector to every website.</summary>
+    /// frontend key added on the dashboard is for that site. Server keys don't open the collector
+    /// to every website.</summary>
     public async Task<bool> AllowsBrowserOriginAsync(string origin, CancellationToken ct)
     {
         if (_options.DisabledReason is not null || await StoredKeysAsync(ct).ConfigureAwait(false) is not { } stored)
@@ -193,7 +209,7 @@ internal sealed class CollectorHandler
 
         foreach (var key in stored.Keys)
         {
-            if (key.Hosts.Count > 0 && ApiKeyHosts.Allows(key.Hosts, origin))
+            if (key.Frontend && key.Hosts.Count > 0 && ApiKeyHosts.Allows(key.Hosts, origin))
             {
                 return true;
             }

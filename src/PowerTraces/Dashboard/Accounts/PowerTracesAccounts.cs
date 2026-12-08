@@ -9,13 +9,42 @@ namespace PowerTraces.Dashboard.Accounts;
 /// <summary>A dashboard user added from the dashboard (not an admin from configuration).</summary>
 public sealed record DashboardUserDto(string Username, DateTime CreatedAt, string? CreatedBy);
 
-/// <summary>A collector API key, without the key itself: only its first characters are kept in
-/// readable form, to tell keys apart. <see cref="Hosts"/> are the sites a browser may send with it
-/// from (see <see cref="ApiKeyHosts"/>); empty means the key isn't limited to any.</summary>
-public sealed record ApiKeyDto(Guid Id, string Name, string Prefix, DateTime CreatedAt, string? CreatedBy, IReadOnlyList<string> Hosts);
+/// <summary>What the telemetry a key may send is: the collector receives traces and logs.</summary>
+public static class ApiKeySignals
+{
+    public const string Traces = "traces";
+    public const string Logs = "logs";
 
-/// <summary>A key the collector found: which one, and the sites it's limited to (none: any sender).</summary>
-public sealed record ApiKeyMatch(Guid Id, string Name, IReadOnlyList<string> Hosts);
+    /// <summary>Every signal the collector receives.</summary>
+    public static readonly IReadOnlyList<string> All = [Traces, Logs];
+}
+
+/// <summary>How a key may be used, as an admin sets it on the dashboard.</summary>
+/// <param name="Frontend">A key for a web app's frontend, which anyone can read out of the page:
+/// it must be limited to sites (<paramref name="Hosts"/>) and to signals
+/// (<paramref name="Signals"/>, traces when none are given), and it gets a rate limit
+/// (<see cref="PowerTracesAccounts.DefaultFrontendRequestsPerMinute"/> when none is given). A key
+/// that isn't for a frontend is for servers: any site, every signal.</param>
+/// <param name="Hosts">The sites a frontend key is accepted from (see <see cref="ApiKeyHosts"/>).</param>
+/// <param name="Signals">What a frontend key may send: <see cref="ApiKeySignals.Traces"/>,
+/// <see cref="ApiKeySignals.Logs"/>.</param>
+/// <param name="RequestsPerMinute">The most requests the collector accepts with the key in a
+/// minute, counted in memory on each server; null: no limit (servers' keys only).</param>
+public sealed record ApiKeySettings(bool Frontend = false, IReadOnlyList<string>? Hosts = null, IReadOnlyList<string>? Signals = null, int? RequestsPerMinute = null);
+
+/// <summary>A collector API key, without the key itself: only its first characters are kept in
+/// readable form, to tell keys apart. For a frontend key, <see cref="Hosts"/> are the sites it's
+/// accepted from and <see cref="Signals"/> what it may send; a server key has no sites and may
+/// send everything (<see cref="Signals"/> lists every signal).</summary>
+public sealed record ApiKeyDto(Guid Id, string Name, string Prefix, DateTime CreatedAt, string? CreatedBy,
+    bool Frontend, IReadOnlyList<string> Hosts, IReadOnlyList<string> Signals, int? RequestsPerMinute);
+
+/// <summary>A key the collector found, and how it may be used (see <see cref="ApiKeySettings"/>).</summary>
+public sealed record ApiKeyMatch(Guid Id, string Name, bool Frontend, IReadOnlyList<string> Hosts, IReadOnlyList<string> Signals, int? RequestsPerMinute)
+{
+    /// <summary>Whether the key may send <paramref name="signal"/> (an <see cref="ApiKeySignals"/> value).</summary>
+    public bool AllowsSignal(string signal) => Signals.Contains(signal, StringComparer.Ordinal);
+}
 
 /// <summary>The keys admins added, indexed by hash: a snapshot the collector looks a key up in
 /// without reading the database.</summary>
@@ -63,6 +92,8 @@ public sealed class PowerTracesAccounts
     public const int MaxKeyNameLength = 100;
     public const string KeyPrefix = "ptk_";
     public const int MaxHostsPerKey = 20;
+    public const int DefaultFrontendRequestsPerMinute = 60;
+    public const int MaxRequestsPerMinute = 1_000_000;
 
     public static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(30);
 
@@ -205,12 +236,11 @@ public sealed class PowerTracesAccounts
 
     /// <summary>A new random key: 32 bytes, URL-safe, with a recognizable prefix.</summary>
     public Task<CreatedApiKeyDto> CreateApiKeyAsync(string name, string? createdBy, CancellationToken ct) =>
-        CreateApiKeyAsync(name, hosts: null, createdBy, ct);
+        CreateApiKeyAsync(name, new ApiKeySettings(), createdBy, ct);
 
-    /// <summary>A new random key: 32 bytes, URL-safe, with a recognizable prefix. With
-    /// <paramref name="hosts"/>, the collector accepts it only from those sites (see
-    /// <see cref="ApiKeyHosts"/>); without, from any sender.</summary>
-    public async Task<CreatedApiKeyDto> CreateApiKeyAsync(string name, IEnumerable<string>? hosts, string? createdBy, CancellationToken ct)
+    /// <summary>A new random key: 32 bytes, URL-safe, with a recognizable prefix, used as
+    /// <paramref name="settings"/> say (a server key when null).</summary>
+    public async Task<CreatedApiKeyDto> CreateApiKeyAsync(string name, ApiKeySettings? settings, string? createdBy, CancellationToken ct)
     {
         name = (name ?? "").Trim();
         if (name.Length == 0 || name.Length > MaxKeyNameLength)
@@ -218,17 +248,18 @@ public sealed class PowerTracesAccounts
             throw new AccountException($"A key needs a name of 1 to {MaxKeyNameLength} characters, such as the app that sends with it.");
         }
 
-        var normalized = ApiKeyHosts.Normalize(hosts);
+        var use = Normalize(settings ?? new ApiKeySettings());
         var secret = KeyPrefix + Base64Url(RandomBytes(32));
-        var record = new KeyRecord(Guid.NewGuid(), name, secret[..(KeyPrefix.Length + 6)], Convert.ToBase64String(HashKey(secret)), DateTime.UtcNow, createdBy, normalized);
+        var record = new KeyRecord(Guid.NewGuid(), name, secret[..(KeyPrefix.Length + 6)], Convert.ToBase64String(HashKey(secret)), DateTime.UtcNow, createdBy)
+            .With(use);
         await ChangeKeysAsync(keys => keys.Add(record), ct).ConfigureAwait(false);
         return new CreatedApiKeyDto(record.ToDto(), secret);
     }
 
-    /// <summary>Sets the sites a key is accepted from; an empty list lifts the limit.</summary>
-    public async Task<ApiKeyDto> SetApiKeyHostsAsync(Guid id, IEnumerable<string>? hosts, CancellationToken ct)
+    /// <summary>Changes how a key may be used; the key itself stays the same.</summary>
+    public async Task<ApiKeyDto> UpdateApiKeyAsync(Guid id, ApiKeySettings settings, CancellationToken ct)
     {
-        var normalized = ApiKeyHosts.Normalize(hosts);
+        var use = Normalize(settings);
         KeyRecord? changed = null;
         await ChangeKeysAsync(keys =>
         {
@@ -238,10 +269,55 @@ public sealed class PowerTracesAccounts
                 throw new AccountException("There's no such key.");
             }
 
-            changed = keys[index] with { Hosts = normalized };
+            changed = keys[index].With(use);
             keys[index] = changed;
         }, ct).ConfigureAwait(false);
         return changed!.ToDto();
+    }
+
+    /// <summary>The settings as stored, or an <see cref="AccountException"/> saying what's wrong.</summary>
+    private static ApiKeySettings Normalize(ApiKeySettings settings)
+    {
+        if (settings.RequestsPerMinute is { } limit && limit is < 1 or > MaxRequestsPerMinute)
+        {
+            throw new AccountException($"The rate limit must be 1 to {MaxRequestsPerMinute:N0} requests a minute, or empty for none.");
+        }
+
+        if (!settings.Frontend)
+        {
+            // A server key: any site, every signal.
+            return new ApiKeySettings(false, null, null, settings.RequestsPerMinute);
+        }
+
+        var hosts = ApiKeyHosts.Normalize(settings.Hosts)
+            ?? throw new AccountException("A frontend key needs at least one site it's used from, such as app.example.com.");
+
+        var signals = new List<string>();
+        foreach (var raw in settings.Signals ?? [])
+        {
+            var signal = (raw ?? "").Trim().ToLowerInvariant();
+            if (signal.Length == 0)
+            {
+                continue;
+            }
+
+            if (!ApiKeySignals.All.Contains(signal, StringComparer.Ordinal))
+            {
+                throw new AccountException($"\"{raw}\" isn't something the collector receives: use {string.Join(" or ", ApiKeySignals.All)}.");
+            }
+
+            if (!signals.Contains(signal))
+            {
+                signals.Add(signal);
+            }
+        }
+
+        if (signals.Count == 0)
+        {
+            signals.Add(ApiKeySignals.Traces);
+        }
+
+        return new ApiKeySettings(true, hosts, signals, settings.RequestsPerMinute ?? DefaultFrontendRequestsPerMinute);
     }
 
     public Task DeleteApiKeyAsync(Guid id, CancellationToken ct) =>
@@ -271,7 +347,7 @@ public sealed class PowerTracesAccounts
         var byHash = new Dictionary<string, ApiKeyMatch>(StringComparer.Ordinal);
         foreach (var key in keys)
         {
-            byHash[key.Hash] = new ApiKeyMatch(key.Id, key.Name, key.Hosts ?? []);
+            byHash[key.Hash] = new ApiKeyMatch(key.Id, key.Name, key.Frontend, key.Hosts ?? [], key.SignalsOrAll, key.RequestsPerMinute);
         }
 
         var index = new ApiKeyIndex(byHash);
@@ -294,10 +370,23 @@ public sealed class PowerTracesAccounts
 
     private sealed record UserRecord(string Username, string PasswordHash, string Stamp, DateTime CreatedAt, string? CreatedBy);
 
-    /// <summary>A stored key. <see cref="Hosts"/> is null in keys saved before sites could be set.</summary>
-    private sealed record KeyRecord(Guid Id, string Name, string Prefix, string Hash, DateTime CreatedAt, string? CreatedBy, List<string>? Hosts = null)
+    /// <summary>A stored key. Keys saved before keys had settings read as server keys without a
+    /// rate limit. <see cref="Signals"/> is null for every signal.</summary>
+    private sealed record KeyRecord(Guid Id, string Name, string Prefix, string Hash, DateTime CreatedAt, string? CreatedBy,
+        bool Frontend = false, List<string>? Hosts = null, List<string>? Signals = null, int? RequestsPerMinute = null)
     {
-        public ApiKeyDto ToDto() => new(Id, Name, Prefix, DateTime.SpecifyKind(CreatedAt, DateTimeKind.Utc), CreatedBy, Hosts ?? []);
+        public IReadOnlyList<string> SignalsOrAll => Signals is { Count: > 0 } signals ? signals : ApiKeySignals.All;
+
+        public KeyRecord With(ApiKeySettings use) => this with
+        {
+            Frontend = use.Frontend,
+            Hosts = use.Hosts?.ToList(),
+            Signals = use.Signals?.ToList(),
+            RequestsPerMinute = use.RequestsPerMinute,
+        };
+
+        public ApiKeyDto ToDto() => new(Id, Name, Prefix, DateTime.SpecifyKind(CreatedAt, DateTimeKind.Utc), CreatedBy,
+            Frontend, Hosts ?? [], SignalsOrAll, RequestsPerMinute);
     }
 
     private async Task<List<UserRecord>> UsersAsync(bool fresh, CancellationToken ct)

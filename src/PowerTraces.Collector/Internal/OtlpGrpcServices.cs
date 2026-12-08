@@ -32,6 +32,7 @@ internal static class OtlpGrpc
         CollectorOutcome.Forbidden or CollectorOutcome.WrongSite => StatusCode.PermissionDenied,
         CollectorOutcome.Unauthenticated => StatusCode.Unauthenticated,
         CollectorOutcome.BadRequest => StatusCode.InvalidArgument,
+        CollectorOutcome.RateLimited => StatusCode.ResourceExhausted,
         _ => StatusCode.Unavailable,
     }, error ?? ""));
 }

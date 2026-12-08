@@ -116,16 +116,30 @@ straight away. Set `StoreHeader = null` to turn the choice off.
   `OTEL_EXPORTER_OTLP_HEADERS=x-api-key=<key>`. Without one, the collector answers HTTP 401 or gRPC
   `UNAUTHENTICATED`. Checking a key doesn't read the database: the keys are cached, indexed by
   hash, and read again at most every 30 seconds.
-- **Keys for a web app's frontend:** a key added on the dashboard can be limited to sites, such as
-  `app.example.com`, `localhost:5173` or `*.example.com` (every subdomain). Without a port, any
-  port matches. Such a key is accepted only when the request's `Origin` (or, without one, its
-  `Referer`) is one of those sites; from anywhere else, or with no site at all, the answer is
-  HTTP 403 / gRPC `PERMISSION_DENIED`. A key with no sites is accepted from any sender, as before,
-  and keys in `ApiKeys` in the settings are never limited. For those sites only, the HTTP
-  endpoints also answer the browser's CORS preflight, so a page can post to the collector from
-  another origin; keys without sites don't open the collector to browsers. A frontend's key is
-  visible to anyone who opens the page: the site limit stops other websites from using it, but a
-  script outside a browser can set any `Origin`, so treat it as a public key.
+- **Server and frontend keys:** a key added on the dashboard is either for servers or for a web
+  app's frontend.
+  - A **server key** is accepted from any sender and may send traces and logs.
+  - A **frontend key** sits in the page, where anyone can read it, so it's limited three ways.
+    - **Sites** (required), such as `app.example.com`, `localhost:5173` or `*.example.com` (every
+      subdomain); without a port, any port matches. The key is accepted only when the request's
+      `Origin` (or, without one, its `Referer`) is one of them.
+    - **What it may send:** traces, logs or both (traces by default).
+    - **A rate limit** (60 requests a minute by default).
+
+    From another site, or for something it may not send, the answer is HTTP 403 / gRPC
+    `PERMISSION_DENIED`. For its sites only, the HTTP endpoints also answer the browser's CORS
+    preflight, so the page can post to the collector from another origin. Server keys don't open
+    the collector to browsers.
+
+    The site limit stops other websites from using the key, but a script outside a browser can set
+    any `Origin`. The rate limit is what bounds the damage of a copied key.
+  - **Rate limit:** any key added on the dashboard can have one (a server key has none unless you
+    set it). Once a key's allowance is used up, the collector answers HTTP 429 / gRPC
+    `RESOURCE_EXHAUSTED` with `Retry-After`. The allowance refills evenly over the minute. It's
+    counted in memory on each server, so with several collector servers, each allows the full
+    rate.
+
+  Keys in `ApiKeys` in the settings are server keys without a rate limit.
 - **`AllowedNetworks`:** single addresses or CIDR ranges. Other senders get HTTP 403 or gRPC
   `PERMISSION_DENIED`. Behind a proxy or load balancer, apply forwarded headers
   (`UseForwardedHeaders`, trusting only your proxy), or every sender looks like the proxy.
@@ -196,7 +210,8 @@ over stores registered with `AddPowerTracesXxxDashboard(...)`.
 | Some stores failed, others didn't | 200 | `OK` | No: a retry would duplicate the data in the stores that succeeded. The failure is logged and `OnWriteError` is called. |
 | Wrong or missing key | 401 | `UNAUTHENTICATED` | No |
 | Address not allowed | 403 | `PERMISSION_DENIED` | No |
-| Key limited to sites, sent from another | 403 | `PERMISSION_DENIED` | No |
+| Frontend key from another site, or sending what it may not | 403 | `PERMISSION_DENIED` | No |
+| Key's rate limit used up | 429 (`Retry-After`) | `RESOURCE_EXHAUSTED` | Yes, after `Retry-After` |
 | Unknown store in the header | 400 | `INVALID_ARGUMENT` | No |
 | Not OTLP / not protobuf or JSON / too large | 400 / 415 / 413 | — | No |
 

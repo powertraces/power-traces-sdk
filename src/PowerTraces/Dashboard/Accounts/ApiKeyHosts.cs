@@ -1,9 +1,9 @@
 namespace PowerTraces.Dashboard.Accounts;
 
-/// <summary>The sites an API key may be used from, for keys a browser sends with (a web app's
-/// frontend logging to the collector). A key with sites is accepted only on requests whose
-/// <c>Origin</c> (or, without one, <c>Referer</c>) is one of them; a key without sites is accepted
-/// from any sender, as before.
+/// <summary>The sites a frontend API key (one a web app's frontend sends with, see
+/// <see cref="ApiKeySettings.Frontend"/>) may be used from. The collector accepts such a key only
+/// on requests whose <c>Origin</c> (or, without one, <c>Referer</c>) is one of them; a server key
+/// has no sites and is accepted from any sender.
 ///
 /// Each entry is a host, optionally with a port: <c>app.example.com</c>,
 /// <c>localhost:5173</c>, or <c>*.example.com</c> for every subdomain (not example.com itself).

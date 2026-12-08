@@ -114,6 +114,7 @@ internal static class OtlpHttpEndpoints
                 CollectorOutcome.Forbidden or CollectorOutcome.WrongSite => StatusCodes.Status403Forbidden,
                 CollectorOutcome.Unauthenticated => StatusCodes.Status401Unauthorized,
                 CollectorOutcome.BadRequest => StatusCodes.Status400BadRequest,
+                CollectorOutcome.RateLimited => StatusCodes.Status429TooManyRequests,
                 _ => StatusCodes.Status503ServiceUnavailable,
             });
         }

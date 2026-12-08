@@ -1,7 +1,17 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Globe, KeyRound, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react"
-import { createApiKey, deleteApiKey, errorMessage, getApiKeys, setApiKeyHosts, type ApiKey, type CreatedApiKey } from "@/lib/api"
+import { Gauge, Globe, KeyRound, Pencil, Plus, Server, Trash2, TriangleAlert } from "lucide-react"
+import {
+  createApiKey,
+  deleteApiKey,
+  errorMessage,
+  getApiKeys,
+  updateApiKey,
+  type ApiKey,
+  type ApiKeySettings,
+  type CreatedApiKey,
+  type Signal,
+} from "@/lib/api"
 import { AdminOnly } from "@/components/AdminOnly"
 import { CopyButton } from "@/components/CopyButton"
 import { EmptyState, Loading, Panel } from "@/components/Panel"
@@ -14,7 +24,7 @@ export function ApiKeys() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="API keys"
-        subtitle="Keys that apps sending telemetry to the PowerTraces collector present, as x-api-key or Authorization: Bearer. Once there's a key, the collector refuses data without a valid one. A key for a web app's frontend can be limited to its sites."
+        subtitle="Keys that apps sending telemetry to the PowerTraces collector present, as x-api-key or Authorization: Bearer. Once there's a key, the collector refuses data without a valid one. A key for a web app's frontend is limited to its sites, to what it may send, and to a rate."
       />
       <AdminOnly what="API keys">
         <ApiKeysContent />
@@ -26,53 +36,49 @@ export function ApiKeys() {
 function ApiKeysContent() {
   const queryClient = useQueryClient()
   const [name, setName] = useState("")
-  const [hosts, setHosts] = useState("")
+  const [form, setForm] = useState<SettingsForm>(serverForm)
   const [created, setCreated] = useState<CreatedApiKey | null>(null)
+  const [editing, setEditing] = useState<string | null>(null)
   const { data: keys, isLoading, error } = useQuery({ queryKey: ["admin-api-keys"], queryFn: getApiKeys })
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin-api-keys"] })
   const add = useMutation({
-    mutationFn: () => createApiKey(name.trim(), parseHosts(hosts)),
+    mutationFn: () => createApiKey(name.trim(), toSettings(form)),
     onSuccess: (key) => {
       setName("")
-      setHosts("")
+      setForm(serverForm)
       setCreated(key)
       refresh()
     },
   })
   const remove = useMutation({ mutationFn: deleteApiKey, onSuccess: refresh })
-  const [editing, setEditing] = useState<string | null>(null)
+  const problem = formProblem(form)
 
   return (
     <>
       <Panel title="Create a key" icon={Plus}>
         <form
-          className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] p-4"
+          className="flex flex-col gap-3 border-t border-[var(--border)] p-4"
           onSubmit={(e) => {
             e.preventDefault()
-            if (name.trim()) add.mutate()
+            if (name.trim() && !problem) add.mutate()
           }}
         >
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Name, e.g. the app that sends with it"
-            aria-label="Key name"
-            className="control min-w-[240px] flex-1"
-          />
-          <input
-            value={hosts}
-            onChange={(e) => setHosts(e.target.value)}
-            placeholder="Sites (optional), e.g. app.example.com, localhost:5173"
-            aria-label="Sites the key may be used from"
-            className="control min-w-[240px] flex-1"
-          />
-          <Button type="submit" variant="primary" disabled={!name.trim() || add.isPending}>
-            <KeyRound size={13} /> Create key
-          </Button>
-          <p className="w-full text-[11px] text-[var(--text-dim)]">{hostsHint}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Name, e.g. the app that sends with it"
+              aria-label="Key name"
+              className="control min-w-[240px] flex-1"
+            />
+            <Button type="submit" variant="primary" disabled={!name.trim() || !!problem || add.isPending}>
+              <KeyRound size={13} /> Create key
+            </Button>
+          </div>
+          <SettingsFields form={form} onChange={setForm} />
           {add.isError && (
-            <p role="alert" className="w-full text-xs text-[var(--error)]">
+            <p role="alert" className="text-xs text-[var(--error)]">
               {errorMessage(add.error)}
             </p>
           )}
@@ -89,7 +95,15 @@ function ApiKeysContent() {
               <CopyButton value={created.secret} label="Copy key" showLabel />
             </div>
             <p className="mt-2 text-[11px] text-[var(--text-dim)]">
-              On the sending app: <code className="font-mono">OTEL_EXPORTER_OTLP_HEADERS=x-api-key={created.secret.slice(0, 10)}…</code>
+              {created.key.frontend ? (
+                <>
+                  In the frontend's OTLP exporter: <code className="font-mono">{`headers: { "x-api-key": "${created.secret.slice(0, 10)}…" }`}</code>
+                </>
+              ) : (
+                <>
+                  On the sending app: <code className="font-mono">OTEL_EXPORTER_OTLP_HEADERS=x-api-key={created.secret.slice(0, 10)}…</code>
+                </>
+              )}
             </p>
             <Button className="mt-3" size="sm" variant="ghost" onClick={() => setCreated(null)}>
               Done
@@ -114,21 +128,32 @@ function ApiKeysContent() {
             {keys.map((key) => (
               <li key={key.id} className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-3 last:border-0 hover:bg-[var(--hover)]">
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent)]/12 text-[var(--accent)]">
-                  <KeyRound size={14} />
+                  {key.frontend ? <Globe size={14} /> : <Server size={14} />}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium text-[var(--text)]">{key.name}</span>
+                  <span className="block truncate text-[13px] font-medium text-[var(--text)]">
+                    {key.name}
+                    <span className="ml-2 rounded bg-[var(--hover)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-dim)]">
+                      {key.frontend ? "Frontend" : "Server"}
+                    </span>
+                  </span>
                   <span className="text-[11px] text-[var(--text-dim)]">
                     <code className="font-mono">{key.prefix}…</code> · created {formatRelative(key.createdAt)}
                     {key.createdBy ? ` by ${key.createdBy}` : ""}
                   </span>
-                  <span className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--text-dim)]">
-                    <Globe size={11} />
-                    {key.hosts.length ? `Only from ${key.hosts.join(", ")}` : "Any sender"}
+                  <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-dim)]">
+                    {key.frontend && (
+                      <span className="flex items-center gap-1">
+                        <Globe size={11} /> {key.hosts.join(", ")} · {key.signals.join(" and ")}
+                      </span>
+                    )}
+                    <span className="flex items-center gap-1">
+                      <Gauge size={11} /> {key.requestsPerMinute ? `${key.requestsPerMinute} requests a minute` : "No rate limit"}
+                    </span>
                   </span>
                 </span>
                 <Button variant="ghost" size="sm" onClick={() => setEditing(editing === key.id ? null : key.id)}>
-                  <Pencil size={13} /> Sites
+                  <Pencil size={13} /> Edit
                 </Button>
                 <Button
                   variant="danger"
@@ -140,7 +165,7 @@ function ApiKeysContent() {
                 >
                   <Trash2 size={13} /> Revoke
                 </Button>
-                {editing === key.id && <EditHosts apiKey={key} onDone={() => setEditing(null)} />}
+                {editing === key.id && <EditKey apiKey={key} onDone={() => setEditing(null)} />}
               </li>
             ))}
           </ul>
@@ -150,8 +175,43 @@ function ApiKeysContent() {
   )
 }
 
-const hostsHint =
-  "Sites: for a key used from a web app's frontend. The collector then accepts the key only from those sites (the browser's Origin), and answers their browsers' CORS requests. Use host or host:port, or *.example.com for subdomains; separate with commas. Empty: any sender, for servers."
+/** The settings as typed: sites and the rate limit as text until they're sent. */
+interface SettingsForm {
+  frontend: boolean
+  hosts: string
+  signals: Signal[]
+  rate: string
+}
+
+const defaultFrontendRate = "60"
+const serverForm: SettingsForm = { frontend: false, hosts: "", signals: ["traces"], rate: "" }
+
+function fromKey(key: ApiKey): SettingsForm {
+  return {
+    frontend: key.frontend,
+    hosts: key.hosts.join(", "),
+    signals: key.frontend ? key.signals : ["traces"],
+    rate: key.requestsPerMinute ? String(key.requestsPerMinute) : key.frontend ? defaultFrontendRate : "",
+  }
+}
+
+function toSettings(form: SettingsForm): ApiKeySettings {
+  const rate = form.rate.trim() ? Number(form.rate.trim()) : null
+  return form.frontend
+    ? { frontend: true, hosts: parseHosts(form.hosts), signals: form.signals, requestsPerMinute: rate }
+    : { frontend: false, hosts: [], signals: [], requestsPerMinute: rate }
+}
+
+/** What's missing before the form can be sent; the server checks the rest. */
+function formProblem(form: SettingsForm): string | null {
+  const rate = form.rate.trim()
+  if (rate && !(Number.isInteger(Number(rate)) && Number(rate) >= 1)) return "The rate limit must be a whole number of requests a minute."
+  if (!form.frontend) return null
+  if (!parseHosts(form.hosts).length) return "A frontend key needs at least one site."
+  if (!form.signals.length) return "Choose what the key may send."
+  if (!rate) return "A frontend key needs a rate limit."
+  return null
+}
 
 function parseHosts(value: string): string[] {
   return value
@@ -160,11 +220,91 @@ function parseHosts(value: string): string[] {
     .filter(Boolean)
 }
 
-function EditHosts({ apiKey, onDone }: { apiKey: ApiKey; onDone: () => void }) {
+const signalLabels: Record<Signal, string> = { traces: "Traces", logs: "Logs" }
+
+function SettingsFields({ form, onChange }: { form: SettingsForm; onChange: (form: SettingsForm) => void }) {
+  const problem = formProblem(form)
+  const toggleSignal = (signal: Signal, on: boolean) =>
+    onChange({ ...form, signals: on ? [...form.signals.filter((s) => s !== signal), signal] : form.signals.filter((s) => s !== signal) })
+
+  return (
+    <div className="flex flex-col gap-2 text-[13px]">
+      <div className="flex flex-wrap items-center gap-4">
+        <label className="flex items-center gap-2">
+          <input
+            type="radio"
+            checked={!form.frontend}
+            onChange={() => onChange({ ...form, frontend: false })}
+            className="accent-[var(--accent)]"
+          />
+          <Server size={13} /> Server
+        </label>
+        <label className="flex items-center gap-2">
+          <input
+            type="radio"
+            checked={form.frontend}
+            onChange={() => onChange({ ...form, frontend: true, rate: form.rate || defaultFrontendRate })}
+            className="accent-[var(--accent)]"
+          />
+          <Globe size={13} /> Frontend (web app in the browser)
+        </label>
+      </div>
+
+      {form.frontend && (
+        <>
+          <input
+            value={form.hosts}
+            onChange={(e) => onChange({ ...form, hosts: e.target.value })}
+            placeholder="Sites, e.g. app.example.com, localhost:5173, *.example.com"
+            aria-label="Sites the key may be used from"
+            className="control"
+          />
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="text-[var(--text-dim)]">May send:</span>
+            {(Object.keys(signalLabels) as Signal[]).map((signal) => (
+              <label key={signal} className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={form.signals.includes(signal)}
+                  onChange={(e) => toggleSignal(signal, e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                {signalLabels[signal]}
+              </label>
+            ))}
+          </div>
+        </>
+      )}
+
+      <label className="flex flex-wrap items-center gap-2">
+        <Gauge size={13} className="text-[var(--text-dim)]" />
+        <span className="text-[var(--text-dim)]">Rate limit:</span>
+        <input
+          value={form.rate}
+          onChange={(e) => onChange({ ...form, rate: e.target.value })}
+          inputMode="numeric"
+          placeholder={form.frontend ? defaultFrontendRate : "none"}
+          aria-label="Requests a minute"
+          className="control w-24"
+        />
+        <span className="text-[var(--text-dim)]">requests a minute{form.frontend ? "" : " (empty: no limit)"}</span>
+      </label>
+
+      <p className="text-[11px] text-[var(--text-dim)]">{form.frontend ? frontendHint : serverHint}</p>
+      {problem && <p className="text-[11px] text-[var(--warn)]">{problem}</p>}
+    </div>
+  )
+}
+
+const serverHint = "A server key is accepted from any sender and may send everything. Keep it out of web pages."
+const frontendHint =
+  "Anyone can read a frontend key out of the page, so it's accepted only from these sites (the browser's Origin), only for what it may send, and only up to its rate limit, counted on each server. The collector also answers these sites' CORS requests. Sites: host or host:port, or *.example.com for subdomains, separated by commas."
+
+function EditKey({ apiKey, onDone }: { apiKey: ApiKey; onDone: () => void }) {
   const queryClient = useQueryClient()
-  const [value, setValue] = useState(apiKey.hosts.join(", "))
+  const [form, setForm] = useState(() => fromKey(apiKey))
   const save = useMutation({
-    mutationFn: () => setApiKeyHosts(apiKey.id, parseHosts(value)),
+    mutationFn: () => updateApiKey(apiKey.id, toSettings(form)),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-api-keys"] })
       onDone()
@@ -173,28 +313,23 @@ function EditHosts({ apiKey, onDone }: { apiKey: ApiKey; onDone: () => void }) {
 
   return (
     <form
-      className="flex w-full flex-wrap items-center gap-2 pl-11"
+      className="flex w-full flex-col gap-2 pl-11"
       onSubmit={(e) => {
         e.preventDefault()
-        save.mutate()
+        if (!formProblem(form)) save.mutate()
       }}
     >
-      <input
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        placeholder="Empty: any sender"
-        aria-label={`Sites for “${apiKey.name}”`}
-        className="control min-w-[240px] flex-1"
-        autoFocus
-      />
-      <Button type="submit" size="sm" variant="primary" disabled={save.isPending}>
-        Save
-      </Button>
-      <Button type="button" size="sm" variant="ghost" onClick={onDone}>
-        Cancel
-      </Button>
+      <SettingsFields form={form} onChange={setForm} />
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" variant="primary" disabled={!!formProblem(form) || save.isPending}>
+          Save
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
       {save.isError && (
-        <p role="alert" className="w-full text-xs text-[var(--error)]">
+        <p role="alert" className="text-xs text-[var(--error)]">
           {errorMessage(save.error)}
         </p>
       )}
