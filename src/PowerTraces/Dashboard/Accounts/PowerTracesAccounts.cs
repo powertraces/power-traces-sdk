@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using PowerTraces.Dashboard.Query;
 
 namespace PowerTraces.Dashboard.Accounts;
@@ -375,6 +376,7 @@ public sealed class PowerTracesAccounts
     private sealed record KeyRecord(Guid Id, string Name, string Prefix, string Hash, DateTime CreatedAt, string? CreatedBy,
         bool Frontend = false, List<string>? Hosts = null, List<string>? Signals = null, int? RequestsPerMinute = null)
     {
+        [JsonIgnore]
         public IReadOnlyList<string> SignalsOrAll => Signals is { Count: > 0 } signals ? signals : ApiKeySignals.All;
 
         public KeyRecord With(ApiKeySettings use) => this with
