@@ -29,7 +29,7 @@ internal static class OtlpGrpc
     /// <summary>The codes OTLP exporters act on: UNAVAILABLE is retried, the others are not.</summary>
     public static RpcException ToException(CollectorOutcome outcome, string? error) => new(new Status(outcome switch
     {
-        CollectorOutcome.Forbidden => StatusCode.PermissionDenied,
+        CollectorOutcome.Forbidden or CollectorOutcome.WrongSite => StatusCode.PermissionDenied,
         CollectorOutcome.Unauthenticated => StatusCode.Unauthenticated,
         CollectorOutcome.BadRequest => StatusCode.InvalidArgument,
         _ => StatusCode.Unavailable,

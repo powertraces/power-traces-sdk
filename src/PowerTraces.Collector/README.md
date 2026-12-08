@@ -114,7 +114,18 @@ straight away. Set `StoreHeader = null` to turn the choice off.
   key added or revoked on the dashboard counts within 30 seconds (at once when the dashboard runs
   in the same app). On the sending side:
   `OTEL_EXPORTER_OTLP_HEADERS=x-api-key=<key>`. Without one, the collector answers HTTP 401 or gRPC
-  `UNAUTHENTICATED`.
+  `UNAUTHENTICATED`. Checking a key doesn't read the database: the keys are cached, indexed by
+  hash, and read again at most every 30 seconds.
+- **Keys for a web app's frontend:** a key added on the dashboard can be limited to sites, such as
+  `app.example.com`, `localhost:5173` or `*.example.com` (every subdomain). Without a port, any
+  port matches. Such a key is accepted only when the request's `Origin` (or, without one, its
+  `Referer`) is one of those sites; from anywhere else, or with no site at all, the answer is
+  HTTP 403 / gRPC `PERMISSION_DENIED`. A key with no sites is accepted from any sender, as before,
+  and keys in `ApiKeys` in the settings are never limited. For those sites only, the HTTP
+  endpoints also answer the browser's CORS preflight, so a page can post to the collector from
+  another origin; keys without sites don't open the collector to browsers. A frontend's key is
+  visible to anyone who opens the page: the site limit stops other websites from using it, but a
+  script outside a browser can set any `Origin`, so treat it as a public key.
 - **`AllowedNetworks`:** single addresses or CIDR ranges. Other senders get HTTP 403 or gRPC
   `PERMISSION_DENIED`. Behind a proxy or load balancer, apply forwarded headers
   (`UseForwardedHeaders`, trusting only your proxy), or every sender looks like the proxy.
@@ -185,6 +196,7 @@ over stores registered with `AddPowerTracesXxxDashboard(...)`.
 | Some stores failed, others didn't | 200 | `OK` | No: a retry would duplicate the data in the stores that succeeded. The failure is logged and `OnWriteError` is called. |
 | Wrong or missing key | 401 | `UNAUTHENTICATED` | No |
 | Address not allowed | 403 | `PERMISSION_DENIED` | No |
+| Key limited to sites, sent from another | 403 | `PERMISSION_DENIED` | No |
 | Unknown store in the header | 400 | `INVALID_ARGUMENT` | No |
 | Not OTLP / not protobuf or JSON / too large | 400 / 415 / 413 | — | No |
 

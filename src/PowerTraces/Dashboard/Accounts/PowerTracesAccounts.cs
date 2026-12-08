@@ -10,8 +10,32 @@ namespace PowerTraces.Dashboard.Accounts;
 public sealed record DashboardUserDto(string Username, DateTime CreatedAt, string? CreatedBy);
 
 /// <summary>A collector API key, without the key itself: only its first characters are kept in
-/// readable form, to tell keys apart.</summary>
-public sealed record ApiKeyDto(Guid Id, string Name, string Prefix, DateTime CreatedAt, string? CreatedBy);
+/// readable form, to tell keys apart. <see cref="Hosts"/> are the sites a browser may send with it
+/// from (see <see cref="ApiKeyHosts"/>); empty means the key isn't limited to any.</summary>
+public sealed record ApiKeyDto(Guid Id, string Name, string Prefix, DateTime CreatedAt, string? CreatedBy, IReadOnlyList<string> Hosts);
+
+/// <summary>A key the collector found: which one, and the sites it's limited to (none: any sender).</summary>
+public sealed record ApiKeyMatch(Guid Id, string Name, IReadOnlyList<string> Hosts);
+
+/// <summary>The keys admins added, indexed by hash: a snapshot the collector looks a key up in
+/// without reading the database.</summary>
+public sealed class ApiKeyIndex
+{
+    private readonly Dictionary<string, ApiKeyMatch> _byHash;
+
+    internal ApiKeyIndex(Dictionary<string, ApiKeyMatch> byHash) => _byHash = byHash;
+
+    public static readonly ApiKeyIndex Empty = new(new Dictionary<string, ApiKeyMatch>(StringComparer.Ordinal));
+
+    public int Count => _byHash.Count;
+
+    /// <summary>Every key, for checking a browser's site before it sends (CORS).</summary>
+    public IEnumerable<ApiKeyMatch> Keys => _byHash.Values;
+
+    /// <summary>The key whose SHA-256 hash is <paramref name="hash"/>, if any. Looked up by hash, not
+    /// compared byte by byte: the lookup's timing could only reveal a hash, never the key.</summary>
+    public ApiKeyMatch? Find(byte[] hash) => _byHash.TryGetValue(Convert.ToBase64String(hash), out var match) ? match : null;
+}
 
 /// <summary>A key just created: <see cref="Secret"/> is shown this once and never stored.</summary>
 public sealed record CreatedApiKeyDto(ApiKeyDto Key, string Secret);
@@ -38,6 +62,7 @@ public sealed class PowerTracesAccounts
     public const int MaxUsernameLength = 64;
     public const int MaxKeyNameLength = 100;
     public const string KeyPrefix = "ptk_";
+    public const int MaxHostsPerKey = 20;
 
     public static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(30);
 
@@ -52,6 +77,7 @@ public sealed class PowerTracesAccounts
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private Cached<List<UserRecord>>? _users;
     private Cached<List<KeyRecord>>? _keys;
+    private BuiltIndex? _keyIndex;
 
     private PowerTracesAccounts(IDashboardSettingsStore settings) => _settings = settings;
 
@@ -178,7 +204,13 @@ public sealed class PowerTracesAccounts
             .ToList();
 
     /// <summary>A new random key: 32 bytes, URL-safe, with a recognizable prefix.</summary>
-    public async Task<CreatedApiKeyDto> CreateApiKeyAsync(string name, string? createdBy, CancellationToken ct)
+    public Task<CreatedApiKeyDto> CreateApiKeyAsync(string name, string? createdBy, CancellationToken ct) =>
+        CreateApiKeyAsync(name, hosts: null, createdBy, ct);
+
+    /// <summary>A new random key: 32 bytes, URL-safe, with a recognizable prefix. With
+    /// <paramref name="hosts"/>, the collector accepts it only from those sites (see
+    /// <see cref="ApiKeyHosts"/>); without, from any sender.</summary>
+    public async Task<CreatedApiKeyDto> CreateApiKeyAsync(string name, IEnumerable<string>? hosts, string? createdBy, CancellationToken ct)
     {
         name = (name ?? "").Trim();
         if (name.Length == 0 || name.Length > MaxKeyNameLength)
@@ -186,10 +218,30 @@ public sealed class PowerTracesAccounts
             throw new AccountException($"A key needs a name of 1 to {MaxKeyNameLength} characters, such as the app that sends with it.");
         }
 
+        var normalized = ApiKeyHosts.Normalize(hosts);
         var secret = KeyPrefix + Base64Url(RandomBytes(32));
-        var record = new KeyRecord(Guid.NewGuid(), name, secret[..(KeyPrefix.Length + 6)], Convert.ToBase64String(HashKey(secret)), DateTime.UtcNow, createdBy);
+        var record = new KeyRecord(Guid.NewGuid(), name, secret[..(KeyPrefix.Length + 6)], Convert.ToBase64String(HashKey(secret)), DateTime.UtcNow, createdBy, normalized);
         await ChangeKeysAsync(keys => keys.Add(record), ct).ConfigureAwait(false);
         return new CreatedApiKeyDto(record.ToDto(), secret);
+    }
+
+    /// <summary>Sets the sites a key is accepted from; an empty list lifts the limit.</summary>
+    public async Task<ApiKeyDto> SetApiKeyHostsAsync(Guid id, IEnumerable<string>? hosts, CancellationToken ct)
+    {
+        var normalized = ApiKeyHosts.Normalize(hosts);
+        KeyRecord? changed = null;
+        await ChangeKeysAsync(keys =>
+        {
+            var index = keys.FindIndex(k => k.Id == id);
+            if (index < 0)
+            {
+                throw new AccountException("There's no such key.");
+            }
+
+            changed = keys[index] with { Hosts = normalized };
+            keys[index] = changed;
+        }, ct).ConfigureAwait(false);
+        return changed!.ToDto();
     }
 
     public Task DeleteApiKeyAsync(Guid id, CancellationToken ct) =>
@@ -205,6 +257,28 @@ public sealed class PowerTracesAccounts
     public async Task<IReadOnlyList<byte[]>> ApiKeyHashesAsync(CancellationToken ct) =>
         (await KeysAsync(fresh: false, ct).ConfigureAwait(false)).Select(k => Convert.FromBase64String(k.Hash)).ToList();
 
+    /// <summary>The keys kept here, indexed by hash, from the cache (read again after
+    /// <see cref="CacheFor"/>, or at once after a change in this process). Built once per read, so
+    /// checking a key is a dictionary lookup, not a database query or a scan.</summary>
+    public async Task<ApiKeyIndex> ApiKeyIndexAsync(CancellationToken ct)
+    {
+        var keys = await KeysAsync(fresh: false, ct).ConfigureAwait(false);
+        if (_keyIndex is { } built && ReferenceEquals(built.From, keys))
+        {
+            return built.Index;
+        }
+
+        var byHash = new Dictionary<string, ApiKeyMatch>(StringComparer.Ordinal);
+        foreach (var key in keys)
+        {
+            byHash[key.Hash] = new ApiKeyMatch(key.Id, key.Name, key.Hosts ?? []);
+        }
+
+        var index = new ApiKeyIndex(byHash);
+        _keyIndex = new BuiltIndex(keys, index);
+        return index;
+    }
+
     public static byte[] HashKey(string key)
     {
         using var sha = SHA256.Create();
@@ -215,11 +289,15 @@ public sealed class PowerTracesAccounts
 
     private sealed record Cached<T>(T Value, DateTime LoadedAt);
 
+    /// <summary>The index built from one read of the keys (a class, so it is swapped in one write).</summary>
+    private sealed record BuiltIndex(List<KeyRecord> From, ApiKeyIndex Index);
+
     private sealed record UserRecord(string Username, string PasswordHash, string Stamp, DateTime CreatedAt, string? CreatedBy);
 
-    private sealed record KeyRecord(Guid Id, string Name, string Prefix, string Hash, DateTime CreatedAt, string? CreatedBy)
+    /// <summary>A stored key. <see cref="Hosts"/> is null in keys saved before sites could be set.</summary>
+    private sealed record KeyRecord(Guid Id, string Name, string Prefix, string Hash, DateTime CreatedAt, string? CreatedBy, List<string>? Hosts = null)
     {
-        public ApiKeyDto ToDto() => new(Id, Name, Prefix, DateTime.SpecifyKind(CreatedAt, DateTimeKind.Utc), CreatedBy);
+        public ApiKeyDto ToDto() => new(Id, Name, Prefix, DateTime.SpecifyKind(CreatedAt, DateTimeKind.Utc), CreatedBy, Hosts ?? []);
     }
 
     private async Task<List<UserRecord>> UsersAsync(bool fresh, CancellationToken ct)

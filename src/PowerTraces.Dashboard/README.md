@@ -114,7 +114,10 @@ Admins see two more pages:
   the name of an admin.
 - **API keys.** Create the keys apps present when they send telemetry to the
   [collector](../PowerTraces.Collector), and revoke them. A new key is shown once, to copy; only
-  its first characters are kept in readable form.
+  its first characters are kept in readable form. A key for a web app's frontend can be limited
+  to sites (`app.example.com`, `localhost:5173`, `*.example.com`), set when it's created or later
+  with **Sites**: the collector then accepts it only from those sites' pages. Leave the sites
+  empty for keys that servers send with.
 
 Both are kept in a store's Settings table, which every built-in database has, so nothing is added
 to the configuration and every server sharing the database sees the same users and keys (within

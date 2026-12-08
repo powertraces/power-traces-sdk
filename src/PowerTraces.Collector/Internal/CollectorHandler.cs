@@ -18,6 +18,8 @@ internal enum CollectorOutcome
     Forbidden,
     /// <summary>No API key, or a wrong one.</summary>
     Unauthenticated,
+    /// <summary>A key limited to certain sites, sent from another (or from no site).</summary>
+    WrongSite,
     /// <summary>The store header names a store this collector doesn't write to.</summary>
     BadRequest,
     /// <summary>Every store failed; the sender should retry.</summary>
@@ -36,12 +38,14 @@ internal sealed class CollectorHandler
     private readonly PowerTracesCollectorOptions _options;
     private readonly CollectorStores _stores;
     private readonly NetworkAllowList _networks;
-    private readonly byte[][] _keyHashes;
+    // The keys from the settings, as base64 SHA-256 hashes: a key is checked by one lookup.
+    private readonly HashSet<string> _keyHashes;
     private readonly Lazy<PowerTracesAccounts?> _accounts;
 
-    // The keys admins added on the dashboard, as last read: kept when the database can't be read
-    // for a while, so senders aren't turned away because of it. Null until read once.
-    private byte[][]? _storedKeyHashes;
+    // The keys admins added on the dashboard, as last read (the account store caches them, so this
+    // reads the database at most every PowerTracesAccounts.CacheFor): kept when the database can't
+    // be read for a while, so senders aren't turned away because of it. Null until read once.
+    private ApiKeyIndex? _storedKeys;
     private DateTime _retryStoredKeysAt;
 
     public CollectorHandler(PowerTracesCollectorOptions options, CollectorStores stores, IServiceProvider services)
@@ -51,7 +55,7 @@ internal sealed class CollectorHandler
         // A broken entry already turned the collector off (DisabledReason); an empty list then
         // keeps the constructor from throwing.
         _networks = options.DisabledReason is null ? new NetworkAllowList(options.AllowedNetworks) : new NetworkAllowList([]);
-        _keyHashes = options.ApiKeys.Select(Hash).ToArray();
+        _keyHashes = new HashSet<string>(options.ApiKeys.Select(k => Convert.ToBase64String(Hash(k))), StringComparer.Ordinal);
         _accounts = new Lazy<PowerTracesAccounts?>(() =>
         {
             var registered = PowerTracesDashboardSources.GetSources(services)
@@ -136,9 +140,28 @@ internal sealed class CollectorHandler
         }
 
         // A key is needed once there's any: from the settings, or added by an admin on the dashboard.
-        var stored = await StoredKeyHashesAsync(context.RequestAborted).ConfigureAwait(false);
+        var stored = await StoredKeysAsync(context.RequestAborted).ConfigureAwait(false);
         var given = GivenKey(context.Request);
-        var matches = given is not null && (Matches(given, _keyHashes) | (stored is not null && Matches(given, stored)));
+        var matches = false;
+        if (given is not null)
+        {
+            var hash = Hash(given);
+            if (_keyHashes.Contains(Convert.ToBase64String(hash)))
+            {
+                matches = true;
+            }
+            else if (stored?.Find(hash) is { } key)
+            {
+                // A key limited to certain sites is only good from them (see ApiKeyHosts).
+                if (!ApiKeyHosts.Allows(key.Hosts, RequestOrigin(context.Request)))
+                {
+                    return ((CollectorOutcome.WrongSite, "This API key can't be used from this site."), null);
+                }
+
+                matches = true;
+            }
+        }
+
         if (!matches)
         {
             if (stored is null)
@@ -147,7 +170,7 @@ internal sealed class CollectorHandler
                 return ((CollectorOutcome.Unavailable, "The collector can't check API keys right now. Try again later."), null);
             }
 
-            if (_keyHashes.Length > 0 || stored.Length > 0)
+            if (_keyHashes.Count > 0 || stored.Count > 0)
             {
                 return ((CollectorOutcome.Unauthenticated, "A valid API key is required (x-api-key or Authorization: Bearer)."), null);
             }
@@ -158,23 +181,45 @@ internal sealed class CollectorHandler
         return stores is null ? ((CollectorOutcome.BadRequest, error!), null) : (null, stores);
     }
 
-    /// <summary>Hashes of the keys admins added on the dashboard (cached by the account store); the
-    /// last ones read when the database can't be reached; null when they were never read.</summary>
-    private async Task<byte[][]?> StoredKeyHashesAsync(CancellationToken ct)
+    /// <summary>Whether a browser on <paramref name="origin"/> may send here (CORS): only when a
+    /// key added on the dashboard is limited to that site. Keys without sites are for servers, so
+    /// they don't open the collector to every website.</summary>
+    public async Task<bool> AllowsBrowserOriginAsync(string origin, CancellationToken ct)
+    {
+        if (_options.DisabledReason is not null || await StoredKeysAsync(ct).ConfigureAwait(false) is not { } stored)
+        {
+            return false;
+        }
+
+        foreach (var key in stored.Keys)
+        {
+            if (key.Hosts.Count > 0 && ApiKeyHosts.Allows(key.Hosts, origin))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The keys admins added on the dashboard, indexed by hash (cached by the account
+    /// store); the last ones read when the database can't be reached; null when they were never
+    /// read.</summary>
+    private async Task<ApiKeyIndex?> StoredKeysAsync(CancellationToken ct)
     {
         if (_accounts.Value is not { } accounts)
         {
-            return [];
+            return ApiKeyIndex.Empty;
         }
 
-        if (_storedKeyHashes is not null && DateTime.UtcNow < _retryStoredKeysAt)
+        if (_storedKeys is not null && DateTime.UtcNow < _retryStoredKeysAt)
         {
-            return _storedKeyHashes;
+            return _storedKeys;
         }
 
         try
         {
-            _storedKeyHashes = (await accounts.ApiKeyHashesAsync(ct).ConfigureAwait(false)).ToArray();
+            _storedKeys = await accounts.ApiKeyIndexAsync(ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -182,7 +227,14 @@ internal sealed class CollectorHandler
             _retryStoredKeysAt = DateTime.UtcNow.AddSeconds(5);
         }
 
-        return _storedKeyHashes;
+        return _storedKeys;
+    }
+
+    /// <summary>The site a request comes from: its Origin, or its Referer without one.</summary>
+    private static string? RequestOrigin(HttpRequest request)
+    {
+        var origin = request.Headers["Origin"].ToString();
+        return string.IsNullOrEmpty(origin) ? request.Headers["Referer"].ToString() : origin;
     }
 
     private static string? GivenKey(HttpRequest request)
@@ -198,19 +250,6 @@ internal sealed class CollectorHandler
         }
 
         return string.IsNullOrEmpty(key) ? null : key;
-    }
-
-    private static bool Matches(string key, byte[][] hashes)
-    {
-        // Every key is compared, in constant time, so timing reveals nothing.
-        var given = Hash(key);
-        var match = false;
-        foreach (var expected in hashes)
-        {
-            match |= CryptographicOperations.FixedTimeEquals(given, expected);
-        }
-
-        return match;
     }
 
     private static byte[] Hash(string value) => SHA256.HashData(Encoding.UTF8.GetBytes(value));

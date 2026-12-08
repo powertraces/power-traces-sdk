@@ -107,6 +107,8 @@ export interface ApiKey {
   prefix: string
   createdAt: string
   createdBy: string | null
+  /** The sites a browser may send with it from (e.g. app.example.com); empty: any sender. */
+  hosts: string[]
 }
 
 export interface CreatedApiKey {
@@ -116,7 +118,10 @@ export interface CreatedApiKey {
 }
 
 export const getApiKeys = (opts?: RequestOptions) => api.get<ApiKey[]>("api/admin/api-keys", { signal: opts?.signal }).then((r) => r.data)
-export const createApiKey = (name: string) => api.post<CreatedApiKey>("api/admin/api-keys", { name }).then((r) => r.data)
+export const createApiKey = (name: string, hosts: string[] = []) =>
+  api.post<CreatedApiKey>("api/admin/api-keys", { name, hosts }).then((r) => r.data)
+export const setApiKeyHosts = (id: string, hosts: string[]) =>
+  api.put<ApiKey>(`api/admin/api-keys/${id}/hosts`, { hosts }).then((r) => r.data)
 export const deleteApiKey = (id: string) => api.delete(`api/admin/api-keys/${id}`)
 
 /** Every read takes React Query's abort signal (functions passed directly as `queryFn` receive it
