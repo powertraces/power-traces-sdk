@@ -64,6 +64,8 @@ export interface Session {
   canChangePassword: boolean
   /** An admin, and at least one store keeps users and API keys. */
   canManageAccounts: boolean
+  /** An admin, and this app has a collector to test. */
+  canTestCollector: boolean
 }
 
 export const getSession = () => api.get<Session>("api/auth/session").then((r) => r.data)
@@ -123,6 +125,21 @@ export interface CreatedApiKey {
   /** The whole key: shown once, never stored. */
   secret: string
 }
+
+export interface CollectorTestResult {
+  ok: boolean
+  /** The HTTP status the collector answered with, when it answered. */
+  statusCode: number | null
+  message: string
+  /** Where the test was sent. */
+  url: string | null
+  /** The test span's trace, after a trace was written. */
+  traceId: string | null
+}
+
+/** Sends a test span or log to this app's own collector, for the active store. */
+export const testCollector = (apiKey: string, signal: Signal) =>
+  api.post<CollectorTestResult>("api/admin/collector/test", { apiKey, signal }).then((r) => r.data)
 
 export const getApiKeys = (opts?: RequestOptions) => api.get<ApiKey[]>("api/admin/api-keys", { signal: opts?.signal }).then((r) => r.data)
 export const createApiKey = (name: string, settings: ApiKeySettings) =>

@@ -37,6 +37,7 @@ public static class PowerTracesCollectorExtensions
         });
         services.TryAddSingleton<CollectorStores>();
         services.TryAddSingleton<CollectorHandler>();
+        services.TryAddSingleton<PowerTraces.Dashboard.IPowerTracesCollectorCheck, CollectorCheck>();
 
         // Per-service limits, so the host's own gRPC services keep theirs.
         services.AddGrpc();
@@ -98,6 +99,7 @@ public static class PowerTracesCollectorExtensions
             group.MapOtlpHttp(handler, builders);
         }
 
+        handler.Mapped = true;
         var all = new CompositeConventionBuilder(builders);
         if (options.Hosts.Count > 0)
         {

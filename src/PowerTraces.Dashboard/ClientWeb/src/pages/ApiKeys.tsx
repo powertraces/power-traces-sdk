@@ -1,11 +1,13 @@
 import { useState } from "react"
+import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Gauge, Globe, KeyRound, Pencil, Plus, Server, Trash2, TriangleAlert } from "lucide-react"
+import { CircleCheck, CircleX, FlaskConical, Gauge, Globe, KeyRound, Pencil, Plus, Server, Trash2, TriangleAlert } from "lucide-react"
 import {
   createApiKey,
   deleteApiKey,
   errorMessage,
   getApiKeys,
+  testCollector,
   updateApiKey,
   type ApiKey,
   type ApiKeySettings,
@@ -13,6 +15,7 @@ import {
   type Signal,
 } from "@/lib/api"
 import { AdminOnly } from "@/components/AdminOnly"
+import { useAuth } from "@/components/AuthGate"
 import { CopyButton } from "@/components/CopyButton"
 import { EmptyState, Loading, Panel } from "@/components/Panel"
 import { PageHeader } from "@/components/PageHeader"
@@ -24,7 +27,7 @@ export function ApiKeys() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="API keys"
-        subtitle="Keys that apps sending telemetry to the PowerTraces collector present, as x-api-key or Authorization: Bearer. Once there's a key, the collector refuses data without a valid one. A key for a web app's frontend is limited to its sites, to what it may send, and to a rate."
+        subtitle="Keys that apps sending telemetry to the PowerTraces collector present, as x-api-key or Authorization: Bearer. Each store keeps its own: the collector writes to a store only with one of its keys. A key for a web app's frontend is limited to its sites, to what it may send, and to a rate."
       />
       <AdminOnly what="API keys">
         <ApiKeysContent />
@@ -39,6 +42,10 @@ function ApiKeysContent() {
   const [form, setForm] = useState<SettingsForm>(serverForm)
   const [created, setCreated] = useState<CreatedApiKey | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
+  const { session } = useAuth()
+  // A new key is tested at once: a test span (or log) goes through the collector with it, as from
+  // another app, so the key and the collector are both checked.
+  const test = useMutation({ mutationFn: (key: CreatedApiKey) => testCollector(key.secret, firstSignal(key)) })
   const { data: keys, isLoading, error } = useQuery({ queryKey: ["admin-api-keys"], queryFn: getApiKeys })
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin-api-keys"] })
@@ -48,6 +55,8 @@ function ApiKeysContent() {
       setName("")
       setForm(serverForm)
       setCreated(key)
+      if (session?.canTestCollector) test.mutate(key)
+      else test.reset()
       refresh()
     },
   })
@@ -105,9 +114,36 @@ function ApiKeysContent() {
                 </>
               )}
             </p>
-            <Button className="mt-3" size="sm" variant="ghost" onClick={() => setCreated(null)}>
-              Done
-            </Button>
+            {session?.canTestCollector && (
+              <div className="mt-3">
+                {test.isPending ? (
+                  <p className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                    <FlaskConical size={14} /> Testing the key with the collector…
+                  </p>
+                ) : test.isError ? (
+                  <TestOutcome ok={false} message={errorMessage(test.error)} />
+                ) : test.data ? (
+                  <TestOutcome {...test.data} />
+                ) : null}
+              </div>
+            )}
+            <div className="mt-3 flex gap-2">
+              {session?.canTestCollector && (
+                <Button size="sm" onClick={() => test.mutate(created)} disabled={test.isPending}>
+                  <FlaskConical size={13} /> Test again
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setCreated(null)
+                  test.reset()
+                }}
+              >
+                Done
+              </Button>
+            </div>
           </div>
         )}
       </Panel>
@@ -172,6 +208,41 @@ function ApiKeysContent() {
         )}
       </Panel>
     </>
+  )
+}
+
+/** What a key can send first: a frontend key may be limited to logs. */
+const firstSignal = (key: CreatedApiKey): Signal => (key.key.frontend ? (key.key.signals[0] ?? "traces") : "traces")
+
+/** The result of sending a test through the collector with a new key. */
+function TestOutcome({ ok, message, statusCode, url, traceId }: { ok: boolean; message: string; statusCode?: number | null; url?: string | null; traceId?: string | null }) {
+  return (
+    <div
+      role="status"
+      data-testid="collector-test-result"
+      className={
+        ok
+          ? "flex items-start gap-2 rounded-lg bg-[var(--success)]/10 px-3 py-2 text-xs text-[var(--success)]"
+          : "flex items-start gap-2 rounded-lg bg-[var(--error)]/10 px-3 py-2 text-xs text-[var(--error)]"
+      }
+    >
+      {ok ? <CircleCheck size={14} className="mt-px shrink-0" /> : <CircleX size={14} className="mt-px shrink-0" />}
+      <span className="min-w-0">
+        {ok ? "Tested: the key works. " : "Test failed. "}
+        {message}
+        {url && (
+          <span className="mt-1 block text-[11px] text-[var(--text-dim)]">
+            {statusCode ? `${statusCode} from ` : "Sent to "}
+            <code className="font-mono">{url}</code>
+          </span>
+        )}
+        {traceId && (
+          <Link to={`/traces/${traceId}`} className="mt-1 inline-block font-medium underline">
+            Open the test trace
+          </Link>
+        )}
+      </span>
+    </div>
   )
 }
 

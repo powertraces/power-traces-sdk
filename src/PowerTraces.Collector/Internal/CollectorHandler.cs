@@ -51,6 +51,9 @@ internal sealed class CollectorHandler
 
     public PowerTracesCollectorOptions Options => _options;
 
+    /// <summary>Set once the endpoints are mapped (<c>MapPowerTracesCollector</c>).</summary>
+    public bool Mapped { get; set; }
+
     public async Task<CollectorResult<ExportTraceServiceResponse>> ExportTracesAsync(ExportTraceServiceRequest request, HttpContext context)
     {
         var (refused, stores) = await CheckAsync(context, ApiKeySignals.Traces).ConfigureAwait(false);
@@ -248,5 +251,5 @@ internal sealed class CollectorHandler
         return string.IsNullOrEmpty(key) ? null : key;
     }
 
-    private static byte[] Hash(string value) => SHA256.HashData(Encoding.UTF8.GetBytes(value));
+    internal static byte[] Hash(string value) => SHA256.HashData(Encoding.UTF8.GetBytes(value));
 }

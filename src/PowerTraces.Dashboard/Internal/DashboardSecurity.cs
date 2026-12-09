@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using PowerTraces.Dashboard.Accounts;
 using PowerTraces.Dashboard.Query;
 using PowerTraces.Internal;
@@ -253,7 +254,8 @@ internal sealed class DashboardSecurity
             return Results.Ok(new SessionResponse(
                 (string)context.Items[UsernameItem]!, (DateTimeOffset)context.Items[ExpiresItem]!,
                 isAdmin, CanChangePassword: !isAdmin,
-                CanManageAccounts: isAdmin && _stores.Any(s => s.Accounts is not null)));
+                CanManageAccounts: isAdmin && _stores.Any(s => s.Accounts is not null),
+                CanTestCollector: isAdmin && context.RequestServices.GetService<IPowerTracesCollectorCheck>() is not null));
         });
 
         protectedApi.MapPost("/auth/password", (ChangePasswordRequest request, HttpContext context) => ChangeOwnPasswordAsync(request, context));
@@ -295,6 +297,18 @@ internal sealed class DashboardSecurity
 
         protectedApi.MapPut("/admin/api-keys/{id:guid}", (Guid id, ApiKeySettingsRequest request, HttpContext context) => AsAdminAsync(context, async accounts =>
             Results.Ok(await accounts.UpdateApiKeyAsync(id, request.Settings(), context.RequestAborted).ConfigureAwait(false))));
+
+        // Sends a test span or log to this app's own collector, as another app would, to this store.
+        protectedApi.MapPost("/admin/collector/test", (CollectorTestRequest request, HttpContext context) => AsAdminAsync(context, async _ =>
+        {
+            if (context.RequestServices.GetService<IPowerTracesCollectorCheck>() is not { } check)
+            {
+                return Results.Json(new ErrorResponse("This app has no collector: add .AddCollector() to services.AddPowerTraces().", null), statusCode: StatusCodes.Status404NotFound);
+            }
+
+            var signal = string.Equals(request.Signal, ApiKeySignals.Logs, StringComparison.OrdinalIgnoreCase) ? ApiKeySignals.Logs : ApiKeySignals.Traces;
+            return Results.Ok(await check.RunAsync(store, request.ApiKey, signal, context.RequestAborted).ConfigureAwait(false));
+        }));
 
         protectedApi.MapDelete("/admin/api-keys/{id:guid}", (Guid id, HttpContext context) => AsAdminAsync(context, async accounts =>
         {
@@ -698,7 +712,9 @@ internal sealed class DashboardSecurity
 
     private sealed record LoginResponse(string Username, DateTimeOffset ExpiresAt, string Token);
 
-    private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt, bool IsAdmin, bool CanChangePassword, bool CanManageAccounts);
+    private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt, bool IsAdmin, bool CanChangePassword, bool CanManageAccounts, bool CanTestCollector);
+
+    internal sealed record CollectorTestRequest(string? ApiKey, string? Signal);
 
     internal sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
 
