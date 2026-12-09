@@ -37,8 +37,8 @@ builder.WebHost.ConfigureKestrel(k =>
     k.ListenAnyIP(4318, o => o.Protocols = HttpProtocols.Http1AndHttp2);
 });
 
-builder.Services.AddPowerTraces(builder.Configuration)
-    .AddSqlServer()      // the store(s) to write to: PowerTraces:ConnectionString, or PowerTraces:Stores
+builder.Services.AddPowerTraces()
+    .AddSqlServer()      // the database(s) to write to: PowerTraces:SqlServer
     .AddCollector();     // settings from PowerTraces:Collector, or .AddCollector(o => ...)
 
 var app = builder.Build();
@@ -58,7 +58,7 @@ serves other things, such as its own pages or the dashboard, list those ports to
 part on its own port with `Hosts`:
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddSqlServer()
     .AddDashboard(o => o.Hosts.Add("*:5000"))
     .AddCollector(o => { o.Hosts.Add("*:4317"); o.Hosts.Add("*:4318"); });
@@ -68,31 +68,28 @@ The collector and the dashboard can run in the same app, which gives you a compl
 server: data comes in on 4317/4318, and you browse it on the dashboard. With `.AddExporter()` too,
 the app's own requests to the collector and the dashboard aren't recorded.
 
-## Which stores it writes to
+## Which databases it writes to
 
-By default, every store added to `AddPowerTraces(...)`. Narrow it down by
-database type, by name, or both:
+By default, every database added to `AddPowerTraces()`. Narrow it down by name:
 
-```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
-    .AddSqlServer("Production", prodCs)
-    .AddSqlServer("Staging", stagingCs)
-    .AddPostgreSql("Analytics", analyticsCs)
-    .AddCollector(o =>
-    {
-        o.SupportedProviders.Add(PowerTracesDatabaseProvider.SqlServer);   // only SQL Server stores
-        o.Stores.Add("Production");                                       // and only this one
-    });
+```json
+{
+  "PowerTraces": {
+    "SqlServer": { "Production": "...", "Staging": "..." },
+    "PostgreSql": { "Analytics": "..." },
+    "Collector": { "Databases": [ "Production", "Staging" ] }
+  }
+}
 ```
 
-Each request goes to **all** of the collector's stores, unless the sender names some in the
+Each request goes to **all** of the collector's databases, unless the sender names some in the
 `x-powertraces-store` header (comma-separated, case-insensitive):
 
 ```
 OTEL_EXPORTER_OTLP_HEADERS=x-powertraces-store=Staging
 ```
 
-This lets one collector serve several environments, each app sending to its own store. A name the
+This lets one collector serve several environments, each app sending to its own database. A name the
 collector doesn't write to is refused (HTTP 400, gRPC `INVALID_ARGUMENT`), so a typo shows up
 straight away. Set `StoreHeader = null` to turn the choice off.
 
@@ -101,7 +98,8 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 ```csharp
 .AddCollector(o =>
 {
-    o.ApiKeys.Add(builder.Configuration["Collector:ApiKey"]!);   // from secrets, never source
+    o.ApiKeys.Add(builder.Configuration["CollectorApiKey"]!);   // from secrets, never source;
+                                                                // or PowerTraces:Collector:ApiKeys
     o.AllowedNetworks.Add("10.0.0.0/8");
 })
 ```
@@ -151,20 +149,18 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `SupportedProviders` | all | Only stores of these databases (`SqlServer`, `PostgreSql`, `MySql`, `MongoDb`, `Sqlite`, `ClickHouse`). |
-| `Stores` | all | Only stores with these names. A name that isn't registered is reported and skipped. |
+| `Databases` | all | Only the databases with these names. A name that isn't one is reported and skipped. |
 | `AcceptTraces` / `AcceptLogs` | `true` | Which signals to accept. Metrics aren't stored, so they aren't served. |
 | `EnableGrpc` / `EnableHttp` | `true` | Which OTLP transports to serve. |
 | `Hosts` | any | Hosts and ports the collector answers on, e.g. `*:4317` and `*:4318`. |
 | `HttpPrefix` | none | Path in front of `/v1/traces` and `/v1/logs`, e.g. `"/otlp"`. gRPC paths are fixed. |
 | `ApiKeys` | none | Keys from the settings that senders may present, besides the keys admins add on the dashboard. With neither: no key needed. |
-| `ApiKeyStore` | the first store | Store whose Settings table holds the keys added on the dashboard; match the dashboard's `Security:AccountStore`. |
 | `AllowedNetworks` | any | Addresses and CIDR ranges allowed to send. |
-| `StoreHeader` | `x-powertraces-store` | Header a sender uses to pick stores; `null` turns it off. |
+| `StoreHeader` | `x-powertraces-store` | Header a sender uses to pick databases; `null` turns it off. |
 | `MaxRequestBytes` | 8 MB | Largest request, after decompression. |
-| `ApplyIgnoreRules` | `true` | Apply each store's ignore rules from the dashboard. |
+| `ApplyIgnoreRules` | `true` | Apply each database's ignore rules from the dashboard. |
 | `ExcludePaths` | none | Regular expressions for request paths to drop, like the exporter's `ExcludePaths`. |
-| `MaxConcurrentWritesPerStore` | 4 | Writes to one store at once; further requests wait. |
+| `MaxConcurrentWritesPerStore` | 4 | Writes to one database at once; further requests wait. |
 | `OnWriteError` | none | Called when a write fails (failures are also logged). |
 
 ## From appsettings.json
@@ -172,13 +168,11 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 ```json
 {
   "PowerTraces": {
-    "Stores": {
-      "Production": { "Provider": "SqlServer", "ConnectionString": "" }
-    },
+    "SqlServer": { "Production": "" },
+    "MainDatabase": "Production",
     "Collector": {
       "Hosts": [ "*:4317", "*:4318" ],
-      "SupportedProviders": [ "SqlServer" ],
-      "Stores": [ "Production" ],
+      "Databases": [ "Production" ],
       "ApiKeys": [ "" ],
       "AllowedNetworks": [ "10.0.0.0/8" ],
       "ExcludePaths": [ "^/health$" ],
@@ -192,8 +186,12 @@ Leave the keys empty in the file and supply them from user secrets or environmen
 (`PowerTraces__Collector__ApiKeys__0=...`). An empty key turns the collector off (it refuses every
 request with 503) and is reported on the dashboard, so a missing secret can't leave it open.
 
-Setup problems never stop the app: a missing store, an unknown store name or an invalid pattern
-is logged and shown on the dashboard, and the collector answers 503 (gRPC `UNAVAILABLE`) until
+The keys admins add on the dashboard are kept in `PowerTraces:MainDatabase` (default: the first
+database); when the collector runs in another app than the dashboard, set the same `MainDatabase`
+in both.
+
+Setup problems never stop the app, and nothing is checked at startup: a missing database, an
+unknown database name or an invalid pattern is logged and shown on the dashboard, and the collector answers 503 (gRPC `UNAVAILABLE`) until
 it's set up. Mapping it twice (e.g. `MapPowerTracesCollector()` and `MapPowerTraces()`) maps it
 once.
 

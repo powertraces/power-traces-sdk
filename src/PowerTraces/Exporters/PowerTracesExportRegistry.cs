@@ -99,7 +99,7 @@ internal sealed class PowerTracesExportRegistry
                 // A connection string the driver can't even read gets a plain explanation instead
                 // of the driver's ("...does not conform to specification starting at index 0").
                 var reason = PowerTracesConnectionStrings.SafeReason(ex, null, options.ConnectionString);
-                problems.Report("Stores", PowerTracesProblemSeverity.Error, $"{what} can't be reached: {reason} (while the exporter was writing this app's telemetry to it)", key);
+                problems.Report("Databases", PowerTracesProblemSeverity.Error, $"{what} can't be reached: {reason} (while the exporter was writing this app's telemetry to it)", key);
                 appCallback?.Invoke(ex);
             };
             options.OnExportSucceeded = () => problems.Clear(key);

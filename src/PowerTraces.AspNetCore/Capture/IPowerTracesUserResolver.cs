@@ -18,7 +18,7 @@ namespace PowerTraces;
 ///     }
 /// }
 ///
-/// builder.Services.AddPowerTraces(builder.Configuration).AddUserCapture&lt;TenantUserResolver&gt;();
+/// builder.Services.AddPowerTraces().AddUserCapture&lt;TenantUserResolver&gt;();
 /// </code></example>
 public interface IPowerTracesUserResolver
 {

@@ -22,15 +22,15 @@ using PowerTraces;
 builder.Services.AddOpenTelemetry()
     .WithTracing(t => t.AddAspNetCoreInstrumentation());   // the instrumentation you want
 
-builder.Services.AddPowerTraces(builder.Configuration)
-    .AddMongoDb()          // the database: PowerTraces:ConnectionString
+builder.Services.AddPowerTraces()
+    .AddMongoDb()          // the database: PowerTraces:MongoDb
     .AddExporter();       // this app's traces and logs, written there
 ```
 
 ```json
 {
   "PowerTraces": {
-    "ConnectionString": "mongodb://localhost:27017/telemetry",
+    "MongoDb": "mongodb://localhost:27017/telemetry",
     "Schema": "powertraces",
     "Exporter": {
       "CommandTimeoutSeconds": 30,
@@ -43,16 +43,23 @@ builder.Services.AddPowerTraces(builder.Configuration)
 - **`Schema`** is the collection-name prefix the tables live under. Default `powertraces`.
 - **`ExcludePaths`** takes regular expressions, matched against the real path and the route; a
   match drops the whole trace.
-- **The connection string** can also be `ConnectionStrings:PowerTraces`. Keep passwords out of the
-  file: user secrets, or an environment variable (`PowerTraces__ConnectionString=...`).
+- **The connection string** can also be `ConnectionStrings:PowerTraces`, when MongoDb is the only
+  kind of database added. Keep passwords out of the file: user secrets, or an environment variable
+  (`PowerTraces__MongoDb=...`).
 - **Without configuration:** `.AddMongoDb("Main", connectionString)`, and
   `.AddExporter(o => { o.CommandTimeoutSeconds = 60; o.ExcludePaths.Add(@"^/health$"); })`.
 - **Code-only settings:** `OnExportError` is a callback, so it goes in code:
   `.AddExporter(o => o.OnExportError = ex => logger.LogWarning(ex, "PowerTraces export failed"))`.
 
-Several databases, of this kind or others, go under `PowerTraces:Stores`, each with a name and a
-`"Provider": "MongoDb"`; see the
-[main README](https://github.com/powertraces/power-traces-sdk#everything-in-appsettingsjson).
+Several databases of this kind are listed by name, each a connection string or an object with its
+own `ConnectionString`, `Schema` and `MaxConcurrentQueries`; the name is what the dashboard shows:
+
+```json
+{ "PowerTraces": { "MongoDb": { "Production": "...", "Staging": "..." } } }
+```
+
+Other kinds sit beside it, each with its own `.AddXxx()`; see the
+[main README](https://github.com/powertraces/power-traces-sdk#the-databases).
 
 The older calls still work, for apps already using them: `AddPowerTracesMongoDbExporter(connectionString)`
 inside `WithTracing`/`WithLogging`, and `AddPowerTracesMongoDbDashboard(connectionString)`.
@@ -62,7 +69,7 @@ inside `WithTracing`/`WithLogging`, and `AddPowerTracesMongoDbDashboard(connecti
 Add [`PowerTraces.Dashboard`](https://www.nuget.org/packages/PowerTraces.Dashboard):
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddMongoDb()
     .AddExporter()
     .AddDashboard();

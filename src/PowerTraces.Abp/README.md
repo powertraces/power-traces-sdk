@@ -20,7 +20,7 @@ public class MyAppHttpApiHostModule : AbpModule
 {
     public override void ConfigureServices(ServiceConfigurationContext context)
     {
-        context.Services.AddPowerTraces(context.Services.GetConfiguration())
+        context.Services.AddPowerTraces()
             .AddAssemblyTracing<MyAppApplicationModule>()   // every service of MyApp.Application
             .AddAssemblyTracing<MyAppDomainModule>()        // and of MyApp.Domain
             .AddServiceTracing<IPaymentGateway>();          // or one service, by interface or class

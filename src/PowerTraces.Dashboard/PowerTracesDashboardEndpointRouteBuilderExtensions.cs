@@ -348,7 +348,7 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
         IResult Unreachable(DashboardDataSource source, Exception ex)
         {
             var message = $"Store \"{source.Name}\" can't be reached: {PowerTracesConnectionStrings.SafeReason(ex, source.Provider)}";
-            problems.Report("Stores", PowerTracesProblemSeverity.Error, message, PowerTracesProblems.StoreKey(source.Name));
+            problems.Report("Databases", PowerTracesProblemSeverity.Error, message, PowerTracesProblems.StoreKey(source.Name));
             return Results.Json(new { error = message }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
     }

@@ -243,7 +243,7 @@ internal sealed class CollectorStores
     private void Report(CollectorStore store, Exception ex, string action)
     {
         _logger.LogError(ex, "PowerTraces collector: failed {Action} store \"{Store}\".", action, store.Name);
-        _problems.Report("Stores", PowerTracesProblemSeverity.Error,
+        _problems.Report("Databases", PowerTracesProblemSeverity.Error,
             $"Store \"{store.Name}\" can't be reached: {PowerTracesConnectionStrings.SafeReason(ex, store.Provider)} (while the collector was {action} it)", PowerTracesProblems.StoreKey(store.Name));
         try
         {

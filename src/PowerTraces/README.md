@@ -37,7 +37,7 @@ automatically.
 ## Exceptions with source snapshots
 
 `Activity.RecordExceptionWithSource(ex)` records an exception with its frames and the code around
-each of the app's own lines. `.AddSourceSnapshots()` on `AddPowerTraces(...)` (or
+each of the app's own lines. `.AddSourceSnapshots()` on `AddPowerTraces()` (or
 `AddPowerTracesSourceSnapshots()` on the tracer) does the same for every exception recorded with
 `Activity.AddException`, including the instrumentation's. Both work without a database package, so
 an app that sends its telemetry over OTLP to PowerTraces.Collector gets them too.
@@ -45,7 +45,7 @@ an app that sends its telemetry over OTLP to PowerTraces.Collector gets them too
 ## Tracing your own services
 
 `.AddServiceTracing<T>()` (one service, by its interface or class) and `.AddAssemblyTracing<T>()`
-(every service of `T`'s assembly) on `AddPowerTraces(...)` record a span for every call through the
+(every service of `T`'s assembly) on `AddPowerTraces()` record a span for every call through the
 services' interfaces (`IOrderService.PlaceAsync`), with failures and, optionally, arguments. Call
 them as often as needed, after registering the services; see the
 [main README](https://github.com/powertraces/power-traces-sdk#tracing-your-own-services).

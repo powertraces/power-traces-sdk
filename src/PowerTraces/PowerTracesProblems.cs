@@ -16,7 +16,7 @@ public enum PowerTracesProblemSeverity
 }
 
 /// <summary>A setup problem PowerTraces found and worked around instead of stopping the app.</summary>
-/// <param name="Part">Which part: "Stores", "Exporter", "Dashboard", "Collector".</param>
+/// <param name="Part">Which part: "Databases", "Exporter", "Dashboard", "Collector".</param>
 /// <param name="Severity">Whether something is turned off (Error) or only skipped (Warning).</param>
 /// <param name="Message">What's wrong and how to fix it. Never contains secrets or connection strings.</param>
 /// <param name="At">When it was found.</param>

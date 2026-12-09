@@ -6,8 +6,8 @@ EF Core, no migrations. Point it at SQL Server, PostgreSQL, MongoDB, MySQL, SQLi
 own tables/collections on first use.
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
-    .AddSqlServer()      // the database (PowerTraces:ConnectionString)
+builder.Services.AddPowerTraces()
+    .AddSqlServer()      // the database: PowerTraces:SqlServer in appsettings.json
     .AddExporter()       // this app's own traces and logs
     .AddDashboard();     // the UI
 
@@ -82,7 +82,7 @@ parts you installed:
 builder.Services.AddOpenTelemetry()
     .WithTracing(t => t.AddAspNetCoreInstrumentation());   // the instrumentation you want, as usual
 
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddSqlServer()        // PowerTraces.MSSQL — the databases (one .AddXxx() per kind you use)
     .AddPostgreSql()       // PowerTraces.PostgreSQL
     .AddExporter()         // this app's own traces and logs
@@ -93,20 +93,26 @@ var app = builder.Build();
 app.MapPowerTraces();      // maps the dashboard and the collector, whichever were added
 ```
 
+`AddPowerTraces()` reads the `PowerTraces` section of the app's own configuration
+(`appsettings.json`, environment variables, user secrets, a key vault, ...), so there's nothing to
+pass it. Each part reads its settings when it's first used, not while services are registered, and
+nothing is checked at startup: a mistake is reported, never thrown (see below).
+
 | Method | Package | What it adds |
 |---|---|---|
-| `AddPowerTraces(configuration)` | `PowerTraces` | The builder. Reads the `PowerTraces` section. |
-| `.AddSqlServer()`, `.AddPostgreSql()`, `.AddMySql()`, `.AddMongoDb()`, `.AddSqlite()`, `.AddClickHouse()` | that database's package | The stores of that kind, from configuration, or one in code: `.AddSqlServer("Main", connectionString)`. |
-| `.AddExporter(o => ...)` | `PowerTraces` | Writes this app's traces and logs to the stores. It joins the app's OpenTelemetry setup by itself: no `AddPowerTracesXxxExporter` inside `WithTracing`/`WithLogging`. |
+| `AddPowerTraces()` | `PowerTraces` | The builder. Reads the `PowerTraces` section; `AddPowerTraces(configuration, "Section")` reads another one. |
+| `.AddSqlServer()`, `.AddPostgreSql()`, `.AddMySql()`, `.AddMongoDb()`, `.AddSqlite()`, `.AddClickHouse()` | that database's package | The databases of that kind listed in configuration, or one in code: `.AddSqlServer("Main", connectionString)`. |
+| `.AddExporter(o => ...)` | `PowerTraces` | Writes this app's traces and logs to the databases. It joins the app's OpenTelemetry setup by itself: no `AddPowerTracesXxxExporter` inside `WithTracing`/`WithLogging`. |
 | `.AddBodyCapture()`, `.AddHeaderCapture()`, `.AddUserCapture()` | `PowerTraces.AspNetCore` | Record request and response bodies, headers and the signed-in user's claims on spans, for requests the app receives and calls it makes (see its [README](src/PowerTraces.AspNetCore)). |
 | `.AddSourceSnapshots(o => ...)` | `PowerTraces` | Adds the code around each line to every exception the app records, whatever the spans are sent with (see [Exceptions with source snapshots](#exceptions-with-source-snapshots)). |
 | `.AddServiceTracing<T>()`, `.AddAssemblyTracing<T>()` | `PowerTraces` | A span for every call to one service, or to every service of an assembly, through their interfaces (see [Tracing your own services](#tracing-your-own-services)). |
-| `.AddDashboard(o => ...)` | `PowerTraces.Dashboard` | The UI, over every store. |
-| `.AddCollector(o => ...)` | `PowerTraces.Collector` | An OTLP receiver writing to the stores. |
+| `.AddDashboard(o => ...)` | `PowerTraces.Dashboard` | The UI, over every database. |
+| `.AddCollector(o => ...)` | `PowerTraces.Collector` | An OTLP receiver writing to the databases. |
 | `app.MapPowerTraces()` | `PowerTraces.AspNetCore` (comes with the two above) | Serves the dashboard and the collector. |
 
-Settings go in `.AddXxx(...)`, or in configuration. What the endpoints need (a policy, a host, a
-rate limit) goes on `MapPowerTraces()`, for one part or for all of them:
+Settings go in configuration, in `services.Configure<T>(...)`, or in `.AddXxx(o => ...)`, applied
+in that order. What the endpoints need (a policy, a host, a rate limit) goes on
+`MapPowerTraces()`, for one part or for all of them:
 
 ```csharp
 app.MapPowerTraces()
@@ -117,40 +123,73 @@ app.MapPowerTraces()
 Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeaders`,
 `UseAuthentication` and the like, so they apply to it.
 
+### The databases
+
+Each database package reads the section named after its kind: `SqlServer`, `PostgreSql`, `MySql`,
+`MongoDb`, `Sqlite` or `ClickHouse`. One database is just its connection string:
+
+```json
+{
+  "PowerTraces": {
+    "SqlServer": "Server=...;Database=Telemetry;..."
+  }
+}
+```
+
+Several are listed by name; the name is what the dashboard's source picker shows, and what
+`MainDatabase`, `Exporter:Databases` and `Collector:Databases` refer to. A database that needs more
+than its connection string is an object:
+
+```json
+{
+  "PowerTraces": {
+    "SqlServer": {
+      "Production": "Server=...",
+      "Staging": "Server=..."
+    },
+    "ClickHouse": {
+      "Analytics": { "ConnectionString": "Host=...", "Schema": "otel", "MaxConcurrentQueries": 4 }
+    },
+    "MainDatabase": "Production"
+  }
+}
+```
+
+Each kind in configuration needs its `.AddXxx()` in code, and the other way round; a kind that's
+missing either is reported. With a single kind, `ConnectionStrings:PowerTraces` works too, and
+SQLite without either uses a local `powertraces.db`. A database can also be added in code only:
+`.AddSqlServer("Main", connectionString, o => o.Schema = "otel")`.
+
 ### Everything in appsettings.json
 
 ```json
 {
   "PowerTraces": {
-    "Stores": {
-      "Production": { "Provider": "SqlServer",  "ConnectionString": "" },
-      "Analytics":  { "Provider": "PostgreSql", "ConnectionString": "" }
-    },
+    "SqlServer": { "Production": "", "Staging": "" },
     "Schema": "powertraces",
+    "MainDatabase": "Production",
     "Exporter": {
-      "Stores": [ "Production" ],
+      "Databases": [ "Production" ],
       "ExcludePaths": [ "^/health$", "\\.(css|js|png|ico)$" ],
-      "CommandTimeoutSeconds": 30,
-      "CaptureSourceSnapshots": false
+      "CommandTimeoutSeconds": 30
     },
     "SourceSnapshots": { "Lines": 5, "Frames": 3 },
     "BodyCapture": { "MaxBytes": 16384, "HiddenFields": [ "ssn" ], "ExcludePaths": [ "^/account/" ] },
     "HeaderCapture": { "HiddenHeaders": [ "X-Signature" ] },
     "UserCapture": { "HiddenClaims": [ "emailaddress" ] },
     "Dashboard": {
-      "Prefix": "/otel",
+      "Path": "/otel",
       "Hosts": [ "*:5000" ],
-      "Ui": { "Title": "Orders API", "Subtitle": "Production", "RetentionSweepInterval": "01:00:00" },
-      "Security": {
-        "Users": { "admin": "" },
-        "SigningKey": "",
-        "AllowedNetworks": [ "10.20.0.0/16" ]
-      }
+      "Title": "Orders API",
+      "Subtitle": "Production",
+      "Admins": { "admin": "" },
+      "SigningKey": "",
+      "AllowedNetworks": [ "10.20.0.0/16" ]
     },
     "Collector": {
       "Hosts": [ "*:4317", "*:4318" ],
       "ApiKeys": [ "" ],
-      "SupportedProviders": [ "SqlServer" ]
+      "Databases": [ "Production" ]
     }
   }
 }
@@ -158,15 +197,15 @@ Call `MapPowerTraces()` where you'd call any `Map...`, after `UseForwardedHeader
 
 | Key | What it holds |
 |---|---|
-| `Stores` | One entry per database, by name: `Provider` (`SqlServer`, `PostgreSql`, `MySql`, `MongoDb`, `Sqlite`, `ClickHouse`), `ConnectionString` (or `ConnectionStrings:<name>`), optionally `Schema` and `MaxConcurrentQueries`. The name is what the dashboard's source picker shows. |
-| `ConnectionString` | With a single database, instead of `Stores`: `"PowerTraces": { "ConnectionString": "..." }` and `.AddSqlServer()` registers one store. `ConnectionStrings:PowerTraces` works too. SQLite without either uses a local `powertraces.db`. |
-| `Schema` | The schema for every store (a collection-name prefix on MongoDB). Default `powertraces`. |
-| `Exporter` | `PowerTracesExporterOptions`: `Stores` (which stores this app writes to; default all), `ExcludePaths`, `CommandTimeoutSeconds`, `CaptureSourceSnapshots`, `SourceSnapshotLines`, `SourceSnapshotFrames`. |
+| `SqlServer`, `PostgreSql`, `MySql`, `MongoDb`, `Sqlite`, `ClickHouse` | The databases of that kind (see [The databases](#the-databases)): a connection string, or databases by name, each a connection string or `{ ConnectionString, Schema, MaxConcurrentQueries, ... }`. |
+| `Schema` | The schema for every database (a collection-name prefix on MongoDB), unless a database sets its own. Default `powertraces`. |
+| `MainDatabase` | The database that keeps the dashboard's users and the collector's API keys. Default: the first. Set it whenever there's more than one, in every app that shares them. |
+| `Exporter` | `PowerTracesExporterOptions`: `Databases` (which databases this app writes to; default all), `ExcludePaths`, `CommandTimeoutSeconds`, `ExcludePathMatchTimeout`. |
 | `SourceSnapshots` | `PowerTracesSourceSnapshotOptions`, used by `.AddSourceSnapshots()`: `Lines` (default 5, at most 50), `Frames` (default 3, at most 20). |
 | `ServiceTracing` | `PowerTracesServiceTracingOptions`, used by `.AddServiceTracing<T>()` and `.AddAssemblyTracing<T>()`: `Exclude`, `RecordArguments`, `HiddenArguments`, `UseDefaultHiddenArguments`, `MaxArgumentLength`. |
 | `BodyCapture`, `HeaderCapture`, `UserCapture` | Used by `.AddBodyCapture()`, `.AddHeaderCapture()` and `.AddUserCapture()` (see the [PowerTraces.AspNetCore README](src/PowerTraces.AspNetCore)). |
-| `Dashboard` | `Prefix` (default `/otel`), `Hosts`, `Ui` (`Title`, `Subtitle`, `RetentionSweepInterval`; `null` turns the sweep off in this app), `Security` (`Users`: the admin accounts, who add other users and collector API keys on the dashboard; `AccountStore`, `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`). |
-| `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `SupportedProviders`, `Stores`, `ApiKeys` (besides the keys admins create on the dashboard), `ApiKeyStore`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
+| `Dashboard` | All in one level: `Path` (default `/otel`), `Hosts`, `Title`, `Subtitle`, `RetentionSweepInterval` (`null` turns the sweep off in this app), `Admins` (the admin accounts, who add other users and collector API keys on the dashboard), `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`. |
+| `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `Databases`, `ApiKeys` (besides the keys admins create on the dashboard), `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
 
 Things to know:
 
@@ -180,41 +219,46 @@ Things to know:
   used and the others are skipped, so nothing is written twice. Mapping a part again
   (`MapPowerTracesDashboard()` or `MapPowerTracesCollector()` next to `MapPowerTraces()`) returns the
   first mapping instead of adding the same routes twice.
-- **A setup mistake never stops the app.** The part it affects is turned off, or the bad entry is
-  skipped. The problem is logged, and the dashboard shows it to signed-in users, with how to fix
-  it, in a bar at the top of every page. That covers:
-  - a store whose `Provider` wasn't added (`.AddPostgreSql()` missing), or that has no connection
-    string, or that's named like another;
+- **A setup mistake never stops the app.** Nothing is validated at startup: each part checks its
+  settings when it's first used, turns itself off or skips the bad entry, and reports why. The
+  problem is logged, and the dashboard shows it to signed-in users, with how to fix it, in a bar at
+  the top of every page. That covers:
+  - a database kind in configuration whose `.AddXxx()` is missing, or an `.AddXxx()` with nothing
+    configured; a database with no connection string, or named like another;
   - a connection string that isn't one: the name of a `ConnectionStrings` entry instead of its
     value, a file path, a URL, a placeholder that was never replaced, quotes around it, or an
     unquoted `;` inside the password. The message says which, and never repeats the string itself;
-  - a name in `Exporter:Stores` or `Collector:Stores` that isn't a store;
+  - a name in `MainDatabase`, `Exporter:Databases` or `Collector:Databases` that isn't a database;
   - an invalid `ExcludePaths` pattern;
   - a `SourceSnapshots` value out of range (it's brought back into range);
   - a `BodyCapture` content type that isn't text, or a `MaxBytes` below 1; a user resolver that throws;
   - `WithCollector(...)` without `.AddCollector()`.
 
-  A store that can't be reached while the app runs (the database is down, a wrong password) is
-  listed the same way, by whichever part noticed (dashboard, collector or exporter): the
-  dashboard answers 503 for that store, and the entry clears itself once the store works again.
+  A database that can't be reached while the app runs (it's down, a wrong password) is listed the
+  same way, by whichever part noticed (dashboard, collector or exporter): the dashboard answers 503
+  for that database, and the entry clears itself once it works again.
 
   The same list is available to code as the `PowerTracesProblems` service, e.g. for a health check.
 - **A broken security setting fails closed.** A dashboard sign-in or network setting that's wrong
-  (a user with an empty password, a `SigningKey` that's too short, an address that isn't one) locks
-  the dashboard: it answers 503 to everyone, and the details are only in the log. A collector API
-  key that's empty, or a network entry that's wrong, makes the collector refuse every request (503).
+  (an admin with an empty password, a `SigningKey` that's too short, an address that isn't one)
+  locks the dashboard: it answers 503 to everyone, and the details are only in the log. A collector
+  API key that's empty, or a network entry that's wrong, makes the collector refuse every request
+  (503).
 - **Settings that only code can make** go in the callbacks, which run after configuration is
   applied. That covers `OnExportError`, `AttributeJsonOptions` and `OnWriteError`:
   `.AddExporter(o => o.OnExportError = ex => logger.LogWarning(ex, "Export failed"))`. Lists such as
   `ExcludePaths` and `AllowedNetworks` keep what configuration lists *and* what code adds.
+- **`services.Configure<T>`** works for every part's settings class
+  (`PowerTracesExporterOptions`, `PowerTracesDashboardMountOptions`, `PowerTracesCollectorOptions`,
+  ...), and, by database name, for a database's: `services.Configure<PowerTracesDashboardOptions>("Production", o => ...)`.
 - **Durations** are written `hh:mm:ss`, or `d.hh:mm:ss` for days.
 - **Per environment.** Put the shared values in `appsettings.json` and the differences in
   `appsettings.Production.json`. Arrays merge by position, not by value, so restate a whole list
   in the environment file rather than adding to it.
 - **Without configuration** everything can be set in code:
-  `AddPowerTraces().AddSqlServer("Main", connectionString).AddDashboard(o => o.Prefix = "/ops")`.
-- **The earlier methods still work**, for apps already using them: `AddPowerTracesXxxExporter`
-  inside `WithTracing`/`WithLogging`, `AddPowerTracesXxxDashboard`, `AddPowerTracesCollector`, and
+  `AddPowerTraces().AddSqlServer("Main", connectionString).AddDashboard(o => o.Path = "/ops")`.
+- **The earlier methods still work** with a connection string: `AddPowerTracesXxxExporter` inside
+  `WithTracing`/`WithLogging`, `AddPowerTracesXxxDashboard`, `AddPowerTracesCollector`, and
   `MapPowerTracesDashboard` / `MapPowerTracesCollector`.
 
 ### Keep secrets out of appsettings.json
@@ -225,24 +269,24 @@ configuration source fills the same keys:
 
 ```
 # Development: user secrets (stored outside the repository)
-dotnet user-secrets set "PowerTraces:Stores:Production:ConnectionString" "Server=...;Password=..."
-dotnet user-secrets set "PowerTraces:Dashboard:Security:Users:admin" "a-strong-password"
-dotnet user-secrets set "PowerTraces:Dashboard:Security:SigningKey" "at-least-32-random-characters..."
+dotnet user-secrets set "PowerTraces:SqlServer:Production" "Server=...;Password=..."
+dotnet user-secrets set "PowerTraces:Dashboard:Admins:admin" "a-strong-password"
+dotnet user-secrets set "PowerTraces:Dashboard:SigningKey" "at-least-32-random-characters..."
 
 # Servers and containers: environment variables (":" becomes "__")
-PowerTraces__Stores__Production__ConnectionString=Server=...;Password=...
-PowerTraces__Dashboard__Security__Users__admin=a-strong-password
-PowerTraces__Dashboard__Security__SigningKey=at-least-32-random-characters...
-PowerTraces__Dashboard__Security__AllowedNetworks__0=10.20.0.0/16
+PowerTraces__SqlServer__Production=Server=...;Password=...
+PowerTraces__Dashboard__Admins__admin=a-strong-password
+PowerTraces__Dashboard__SigningKey=at-least-32-random-characters...
+PowerTraces__Dashboard__AllowedNetworks__0=10.20.0.0/16
 PowerTraces__Collector__ApiKeys__0=a-long-random-key
 ```
 
 Azure Key Vault, AWS Secrets Manager and similar configuration providers work the same way,
 under the same key names.
 
-A user listed with an empty password (a secret that wasn't supplied) locks the dashboard until it's
-filled in from one of these sources, or the user is removed; an empty collector API key turns the
-collector off the same way. Neither ever opens up because a secret is missing.
+An admin listed with an empty password (a secret that wasn't supplied) locks the dashboard until
+it's filled in from one of these sources, or the admin is removed; an empty collector API key turns
+the collector off the same way. Neither ever opens up because a secret is missing.
 
 ## Architecture
 
@@ -263,8 +307,8 @@ PowerTraces (abstractions: IStorageWriter, IDashboardStore, options, DTOs)
 
 Each provider package owns both the write side (used by the OpenTelemetry exporter) and the read
 side (used by the dashboard) for its database. `PowerTraces.Dashboard` never references a specific
-provider package. Each `AddPowerTracesXxxDashboard(...)` registers its `IDashboardStore` in
-dependency injection under a name, and `MapPowerTracesDashboard` shows every registered store, with
+provider package. Each `.AddXxx()` makes its kind of database usable, the databases are listed
+(from configuration and code) by name when first needed, and the dashboard shows every one, with
 a picker when there's more than one. That's how one dashboard browses several databases, of the
 same kind or different kinds.
 
@@ -275,17 +319,17 @@ any language, add [`PowerTraces.Collector`](src/PowerTraces.Collector): it serve
 HTTP and writes what it receives to the same stores the dashboard shows.
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddSqlServer()
     .AddDashboard()
-    .AddCollector(o => o.ApiKeys.Add(builder.Configuration["Collector:ApiKey"]!));
+    .AddCollector();   // API keys: PowerTraces:Collector:ApiKeys, or added by an admin on the dashboard
 
 app.MapPowerTraces();
 ```
 
 Senders then use their standard OTLP exporter (`OTEL_EXPORTER_OTLP_ENDPOINT=http://host:4317`). The
-collector's README covers ports, choosing stores (`SupportedProviders`, `Stores`, the
-`x-powertraces-store` header), API keys and allowed networks.
+collector's README covers ports, choosing databases (`Databases`, the `x-powertraces-store`
+header), API keys and allowed networks.
 
 ## Ignoring noisy telemetry
 
@@ -338,7 +382,7 @@ instrumentation, OpenTelemetry's own `Activity.AddException` and `RecordExceptio
 `.AddSourceSnapshots()`:
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddSourceSnapshots(o => { o.Lines = 5; o.Frames = 3; });   // or PowerTraces:SourceSnapshots
 ```
 
@@ -359,20 +403,12 @@ It applies to the whole process, and calling it again only changes the settings.
 exception, so inner exceptions get their frames and code too. An event added directly
 (`new ActivityEvent("exception")`) doesn't go through `AddException` and isn't changed.
 
-With the exporter, `CaptureSourceSnapshots` does the same from the `exception.stacktrace` text, for
-exceptions that arrive without `exception.details`, such as those events added directly:
-
-```csharp
-tracing.AddPowerTracesMsSqlExporter(connectionString, o =>
-{
-    o.CaptureSourceSnapshots = true; // off by default
-    o.SourceSnapshotLines = 5;
-    o.SourceSnapshotFrames = 3;
-});
-```
+With it on, the exporter also fills in exceptions that arrive without `exception.details`, such as
+those events added directly, from their `exception.stacktrace` text, with the same `Lines` and
+`Frames`.
 
 > **Note:** snapshots store your source code in the telemetry database, so anyone who can read
-> that database or open the dashboard can see it. Both ways are opt-in for that reason. The work
+> that database or open the dashboard can see it. It's opt-in for that reason. The work
 > runs only when an exception is recorded, never for spans that don't fail.
 
 ## Tracing your own services
@@ -389,7 +425,7 @@ builder.Services.AddScoped<IOrderService, OrderService>();
 builder.Services.AddScoped<IPaymentService, PaymentService>();
 // ...register the services first, then:
 
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddAssemblyTracing<OrderService>()      // every service of OrderService's assembly
     .AddServiceTracing<IPaymentService>()    // one service, by its interface...
     .AddServiceTracing<ShippingService>(o => // ...or by its class

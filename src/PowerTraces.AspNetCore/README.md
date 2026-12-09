@@ -1,6 +1,6 @@
 # PowerTraces.AspNetCore
 
-`app.MapPowerTraces()`: maps every PowerTraces part added to `services.AddPowerTraces(...)` (the
+`app.MapPowerTraces()`: maps every PowerTraces part added to `services.AddPowerTraces()` (the
 [dashboard](https://www.nuget.org/packages/PowerTraces.Dashboard) and the
 [collector](https://www.nuget.org/packages/PowerTraces.Collector)) in one call.
 
@@ -12,7 +12,7 @@ that in any ASP.NET Core app, including one that sends its telemetry over OTLP t
 app, so it works whatever the spans are exported with.
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddBodyCapture()      // request and response bodies
     .AddHeaderCapture()    // request and response headers
     .AddUserCapture();     // who made the request
