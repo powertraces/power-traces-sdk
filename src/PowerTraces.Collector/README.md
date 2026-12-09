@@ -151,7 +151,7 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 | `EnableGrpc` / `EnableHttp` | `true` | Which OTLP transports to serve. |
 | `Hosts` | any | Hosts and ports the collector answers on, e.g. `*:4317` and `*:4318`. |
 | `HttpPrefix` | none | Path in front of `/v1/traces` and `/v1/logs`, e.g. `"/otlp"`. gRPC paths are fixed. |
-| `PublicUrl` | none | The address senders reach the collector on, e.g. `https://otel.example.com`, shown on the dashboard's API keys page. Set it behind a proxy or load balancer; otherwise the page shows the address the dashboard is opened on (on a port from `Hosts`, when set). |
+| `PublicUrl` | none | The address senders reach the collector on, e.g. `https://otel.example.com` (with the app's path in an IIS sub application: `https://example.com/myapp`), shown on the dashboard's API keys page. Set it behind a proxy or load balancer; otherwise the page shows the address the dashboard is opened on (on a port from `Hosts`, when set). |
 | `AllowedNetworks` | any | Addresses and CIDR ranges allowed to send. |
 | `StoreHeader` | `x-powertraces-store` | Header a sender uses to pick databases; `null` turns it off. |
 | `MaxRequestBytes` | 8 MB | Largest request, after decompression. |
