@@ -137,7 +137,7 @@ Each database package reads the section named after its kind: `SqlServer`, `Post
 ```
 
 Several are listed by name; the name is what the dashboard's source picker shows, and what
-`MainDatabase`, `Exporter:Databases` and `Collector:Databases` refer to. A database that needs more
+`Exporter:Databases` and `Collector:Databases` refer to. A database that needs more
 than its connection string is an object:
 
 ```json
@@ -149,8 +149,7 @@ than its connection string is an object:
     },
     "ClickHouse": {
       "Analytics": { "ConnectionString": "Host=...", "Schema": "otel", "MaxConcurrentQueries": 4 }
-    },
-    "MainDatabase": "Production"
+    }
   }
 }
 ```
@@ -167,7 +166,6 @@ SQLite without either uses a local `powertraces.db`. A database can also be adde
   "PowerTraces": {
     "SqlServer": { "Production": "", "Staging": "" },
     "Schema": "powertraces",
-    "MainDatabase": "Production",
     "Exporter": {
       "Databases": [ "Production" ],
       "ExcludePaths": [ "^/health$", "\\.(css|js|png|ico)$" ],
@@ -188,7 +186,6 @@ SQLite without either uses a local `powertraces.db`. A database can also be adde
     },
     "Collector": {
       "Hosts": [ "*:4317", "*:4318" ],
-      "ApiKeys": [ "" ],
       "Databases": [ "Production" ]
     }
   }
@@ -199,13 +196,12 @@ SQLite without either uses a local `powertraces.db`. A database can also be adde
 |---|---|
 | `SqlServer`, `PostgreSql`, `MySql`, `MongoDb`, `Sqlite`, `ClickHouse` | The databases of that kind (see [The databases](#the-databases)): a connection string, or databases by name, each a connection string or `{ ConnectionString, Schema, MaxConcurrentQueries, ... }`. |
 | `Schema` | The schema for every database (a collection-name prefix on MongoDB), unless a database sets its own. Default `powertraces`. |
-| `MainDatabase` | The database that keeps the dashboard's users and the collector's API keys. Default: the first. Set it whenever there's more than one, in every app that shares them. |
 | `Exporter` | `PowerTracesExporterOptions`: `Databases` (which databases this app writes to; default all), `ExcludePaths`, `CommandTimeoutSeconds`, `ExcludePathMatchTimeout`. |
 | `SourceSnapshots` | `PowerTracesSourceSnapshotOptions`, used by `.AddSourceSnapshots()`: `Lines` (default 5, at most 50), `Frames` (default 3, at most 20). |
 | `ServiceTracing` | `PowerTracesServiceTracingOptions`, used by `.AddServiceTracing<T>()` and `.AddAssemblyTracing<T>()`: `Exclude`, `RecordArguments`, `HiddenArguments`, `UseDefaultHiddenArguments`, `MaxArgumentLength`. |
 | `BodyCapture`, `HeaderCapture`, `UserCapture` | Used by `.AddBodyCapture()`, `.AddHeaderCapture()` and `.AddUserCapture()` (see the [PowerTraces.AspNetCore README](src/PowerTraces.AspNetCore)). |
 | `Dashboard` | All in one level: `Path` (default `/otel`), `Hosts`, `Title`, `Subtitle`, `RetentionSweepInterval` (`null` turns the sweep off in this app), `Admins` (the admin accounts, who add other users and collector API keys on the dashboard), `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`. |
-| `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `Databases`, `ApiKeys` (besides the keys admins create on the dashboard), `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
+| `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `Databases`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
 
 Things to know:
 
@@ -228,7 +224,7 @@ Things to know:
   - a connection string that isn't one: the name of a `ConnectionStrings` entry instead of its
     value, a file path, a URL, a placeholder that was never replaced, quotes around it, or an
     unquoted `;` inside the password. The message says which, and never repeats the string itself;
-  - a name in `MainDatabase`, `Exporter:Databases` or `Collector:Databases` that isn't a database;
+  - a name in `Exporter:Databases` or `Collector:Databases` that isn't a database;
   - an invalid `ExcludePaths` pattern;
   - a `SourceSnapshots` value out of range (it's brought back into range);
   - a `BodyCapture` content type that isn't text, or a `MaxBytes` below 1; a user resolver that throws;
@@ -242,8 +238,8 @@ Things to know:
 - **A broken security setting fails closed.** A dashboard sign-in or network setting that's wrong
   (an admin with an empty password, a `SigningKey` that's too short, an address that isn't one)
   locks the dashboard: it answers 503 to everyone, and the details are only in the log. A collector
-  API key that's empty, or a network entry that's wrong, makes the collector refuse every request
-  (503).
+  network entry that's wrong makes the collector refuse every request (503), and the collector
+  accepts nothing until an admin adds an API key on the dashboard.
 - **Settings that only code can make** go in the callbacks, which run after configuration is
   applied. That covers `OnExportError`, `AttributeJsonOptions` and `OnWriteError`:
   `.AddExporter(o => o.OnExportError = ex => logger.LogWarning(ex, "Export failed"))`. Lists such as
@@ -278,15 +274,14 @@ PowerTraces__SqlServer__Production=Server=...;Password=...
 PowerTraces__Dashboard__Admins__admin=a-strong-password
 PowerTraces__Dashboard__SigningKey=at-least-32-random-characters...
 PowerTraces__Dashboard__AllowedNetworks__0=10.20.0.0/16
-PowerTraces__Collector__ApiKeys__0=a-long-random-key
 ```
 
 Azure Key Vault, AWS Secrets Manager and similar configuration providers work the same way,
 under the same key names.
 
 An admin listed with an empty password (a secret that wasn't supplied) locks the dashboard until
-it's filled in from one of these sources, or the admin is removed; an empty collector API key turns
-the collector off the same way. Neither ever opens up because a secret is missing.
+it's filled in from one of these sources, or the admin is removed. It never opens up because a
+secret is missing.
 
 ## Architecture
 
@@ -322,7 +317,7 @@ HTTP and writes what it receives to the same stores the dashboard shows.
 builder.Services.AddPowerTraces()
     .AddSqlServer()
     .AddDashboard()
-    .AddCollector();   // API keys: PowerTraces:Collector:ApiKeys, or added by an admin on the dashboard
+    .AddCollector();   // accepts only requests with an API key an admin added on the dashboard
 
 app.MapPowerTraces();
 ```

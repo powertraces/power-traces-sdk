@@ -133,7 +133,6 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
         return PowerTracesMappedOnce.GetOrMap(endpoints, "dashboard:" + mountPrefix, () =>
         {
             var problems = PowerTracesProblems.For(endpoints.ServiceProvider);
-            securityOptions.MainDatabase ??= endpoints.ServiceProvider.GetService<PowerTracesOptions>()?.MainDatabase;
             DashboardSecurity? security = null;
             if (lockedBecause is null)
             {
@@ -260,6 +259,11 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
                     return await next(ctx).ConfigureAwait(false);
                 }
 
+                if (!security.CanAccess(ctx.HttpContext, source.Name))
+                {
+                    return NoAccess(source);
+                }
+
                 try
                 {
                     // Cheap after the first call — each IDashboardStore guards its own schema/index
@@ -302,6 +306,12 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
                     return;
                 }
 
+                if (!security.CanAccess(context, source.Name))
+                {
+                    await NoAccess(source).ExecuteAsync(context).ConfigureAwait(false);
+                    return;
+                }
+
                 try
                 {
                     await source.Store.EnsureSchemaAsync(context.RequestAborted).ConfigureAwait(false);
@@ -316,23 +326,30 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
 #endif
         // Endpoints that read no store: they keep answering even when a store can't be reached.
         var api = ApiFor("/api", null);
-        api.MapGet("/sources", () => Results.Ok(sources.Select(s => new { s.Name, s.Slug, Provider = s.Provider?.ToString() })));
+        // Only the stores the signed-in account may open: an admin, all; a user, those they signed in to.
+        api.MapGet("/sources", (HttpContext context) => Results.Ok(sources
+            .Where(s => security.CanAccess(context, s.Name))
+            .Select(s => new { s.Name, s.Slug, Provider = s.Provider?.ToString(), KeepsAccounts = security.KeepsAccounts(s.Name) })));
 
         // Setup problems PowerTraces worked around instead of stopping the app; only for signed-in users.
         api.MapGet("/problems", () => Results.Ok(problems.All.Select(p => new { p.Part, Severity = p.Severity.ToString(), p.Message, p.At })));
         security.UseAccounts(sources.Select(s => (s.Name, s.Store)), problems);
         security.MapAuthEndpoints(group, api);
-        security.MapAdminEndpoints(api);
 
-        // The first store also answers on /api/..., as a single-store mount always has.
+        // The first store also answers on /api/..., as a single-store mount always has. Each store
+        // keeps its own users and API keys, managed under its own api/.../admin.
         if (sources.Count > 0)
         {
-            ApiFor("/api", sources[0]).MapQueryEndpoints(sources[0].Store);
+            var first = ApiFor("/api", sources[0]);
+            first.MapQueryEndpoints(sources[0].Store);
+            security.MapAdminEndpoints(first, sources[0].Name);
         }
 
         foreach (var source in sources)
         {
-            ApiFor("/api/src/" + source.Slug, source).MapQueryEndpoints(source.Store);
+            var storeApi = ApiFor("/api/src/" + source.Slug, source);
+            storeApi.MapQueryEndpoints(source.Store);
+            security.MapAdminEndpoints(storeApi, source.Name);
         }
 
         // Anything else under /api is a mistake (an unknown store, a typo), not a page of the app:
@@ -342,6 +359,10 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
         group.MapSpa(mountPrefix, fileProvider, indexHtml, uiOptions, security.LoginEnabled);
 
         return group;
+
+        // A store the signed-in user didn't sign in to: as if it weren't there.
+        static IResult NoAccess(DashboardDataSource source) =>
+            Results.Json(new { error = $"You can't open \"{source.Name}\"." }, statusCode: StatusCodes.Status403Forbidden);
 
         // A store that can't be reached (wrong password, database down) answers 503 with what's
         // wrong instead of a bare 500, and is listed with the setup problems until it works again.

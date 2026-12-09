@@ -23,6 +23,8 @@ export interface DataSource {
   name: string
   slug: string
   provider: string | null
+  /** Its database can keep users and API keys (it has a Settings table). */
+  keepsAccounts: boolean
 }
 
 export const getSources = () => api.get<DataSource[]>("api/sources").then((r) => r.data)
@@ -37,8 +39,9 @@ export interface SetupProblem {
 
 export const getProblems = () => api.get<SetupProblem[]>("api/problems").then((r) => r.data)
 
-// With more than one store, data calls go to that store's own API ("api/src/{slug}/traces");
-// sign-in and the store list stay where they are. Set once by SourceGate before any page loads.
+// Data and admin calls go to the active store's own API ("api/src/{slug}/traces"): each store
+// keeps its own data, users and API keys. Sign-in and the store list stay where they are. Set once
+// by SourceGate before any page loads.
 let sourceSlug: string | null = null
 export const setApiSource = (slug: string | null) => {
   sourceSlug = slug
@@ -46,7 +49,7 @@ export const setApiSource = (slug: string | null) => {
 
 api.interceptors.request.use((config) => {
   const url = config.url ?? ""
-  if (sourceSlug && url.startsWith("api/") && !url.startsWith("api/auth/") && !url.startsWith("api/sources") && !url.startsWith("api/problems") && !url.startsWith("api/admin/")) {
+  if (sourceSlug && url.startsWith("api/") && !url.startsWith("api/auth/") && !url.startsWith("api/sources") && !url.startsWith("api/problems")) {
     config.url = `api/src/${encodeURIComponent(sourceSlug)}/${url.slice("api/".length)}`
   }
   return config
@@ -59,16 +62,8 @@ export interface Session {
   isAdmin: boolean
   /** A user added on the dashboard, who sets their own password here. */
   canChangePassword: boolean
-  /** An admin, and a store keeps the users and API keys. */
+  /** An admin, and at least one store keeps users and API keys. */
   canManageAccounts: boolean
-  /** Why users and API keys can't be managed, for admins. */
-  accountsProblem: string | null
-  /** For admins: the store whose database keeps the users and API keys. */
-  accountStore: string | null
-  /** The app's settings name that store (PowerTraces:MainDatabase), rather than it being the first. */
-  accountStoreChosen: boolean
-  /** For admins: how many stores the dashboard has. */
-  storeCount: number
 }
 
 export const getSession = () => api.get<Session>("api/auth/session").then((r) => r.data)

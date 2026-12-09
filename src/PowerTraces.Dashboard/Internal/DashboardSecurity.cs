@@ -29,9 +29,11 @@ internal sealed class DashboardSecurity
     private const string UsernameItem = "PowerTraces.Dashboard.Username";
     private const string ExpiresItem = "PowerTraces.Dashboard.ExpiresAt";
     private const string AdminItem = "PowerTraces.Dashboard.IsAdmin";
+    private const string StoresItem = "PowerTraces.Dashboard.Stores";
     // Token ids say what kind of account signed in: "a.<id>" for an admin from the settings,
-    // "u.<stamp>.<id>" for a user from the database, whose token is good only while its stamp is
-    // still the user's (a new password or deleting the user changes it).
+    // "u.<id>.<stores>" for a user from the databases, <stores> being each store the user signed in
+    // to with their security stamp there: the token opens a store only while that stamp is still
+    // the user's in it (a new password or deleting the user changes it).
     private const string AdminTokenPrefix = "a.";
     private const string UserTokenPrefix = "u.";
     private static readonly TimeSpan MaxTokenLifetime = TimeSpan.FromDays(7);
@@ -50,12 +52,9 @@ internal sealed class DashboardSecurity
     private readonly string _apiPrefix;
     private readonly bool _showBlockedPage;
     private readonly string _title;
-    private readonly string? _accountStoreName;
-    private PowerTracesAccounts? _accounts;
-    private string? _accountsProblem;
-    private string? _accountStore;
-    private bool _accountStoreChosen;
-    private int _storeCount;
+    // Each store's users and API keys (null for a store without a Settings table), in the order
+    // the dashboard lists the stores.
+    private IReadOnlyList<(string Name, PowerTracesAccounts? Accounts)> _stores = [];
 
     public DashboardSecurity(string mountPrefix, PowerTracesDashboardSecurityOptions options, string title)
     {
@@ -63,7 +62,6 @@ internal sealed class DashboardSecurity
         _apiPrefix = mountPrefix + "/api";
         _showBlockedPage = options.ShowBlockedAddressPage;
         _title = title;
-        _accountStoreName = string.IsNullOrWhiteSpace(options.MainDatabase) ? null : options.MainDatabase!.Trim();
 
         _passwordHashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var (username, password) in options.Admins)
@@ -118,9 +116,8 @@ internal sealed class DashboardSecurity
 
     public bool LoginEnabled => _tokens is not null;
 
-    /// <summary>Picks the store that keeps the users and API keys admins manage (see
-    /// <see cref="PowerTracesOptions.MainDatabase"/>). Only with a login: without
-    /// an admin account there's no one to manage them.</summary>
+    /// <summary>The stores users sign in to: each keeps its own users and API keys. Only with a
+    /// login: without an admin account there's no one to manage them.</summary>
     public void UseAccounts(IEnumerable<(string Name, IDashboardStore Store)> stores, PowerTracesProblems problems)
     {
         if (!LoginEnabled)
@@ -128,25 +125,18 @@ internal sealed class DashboardSecurity
             return;
         }
 
-        var list = stores.ToList();
-        _storeCount = list.Count;
-        _accountStoreChosen = _accountStoreName is not null;
-        _accounts = PowerTracesAccounts.Pick(list, _accountStoreName, out _accountsProblem, out _accountStore);
-        if (_accountsProblem is not null)
+        _stores = stores.Select(s => (s.Name, PowerTracesAccounts.For(s.Store))).ToList();
+        foreach (var (name, _) in _stores.Where(s => s.Accounts is null))
         {
             problems.Report("Dashboard", PowerTracesProblemSeverity.Warning,
-                _accountsProblem + " Only the admin accounts from the settings can sign in, and admins can't add users or API keys.");
-        }
-        else if (_storeCount > 1 && !_accountStoreChosen)
-        {
-            // With several stores, which one keeps the accounts should be a choice, not an accident
-            // of registration order: moving a store up the list would otherwise lose every user.
-            problems.Report("Dashboard", PowerTracesProblemSeverity.Warning,
-                $"There are {_storeCount} databases, and no MainDatabase says which keeps the dashboard's users and API keys, " +
-                $"so the first, \"{_accountStore}\", does. Set PowerTraces:MainDatabase (in the collector's app too, " +
-                "if it runs in another one) to the database they should be kept in.");
+                $"Database \"{name}\" can't keep dashboard users and API keys (it has no Settings table): only the admins from the settings can open it.");
         }
     }
+
+    /// <summary>Whether the signed-in account may open the store named <paramref name="store"/>:
+    /// an admin may open every store, a user the stores they signed in to. True without a login.</summary>
+    public bool CanAccess(HttpContext context, string store) =>
+        !LoginEnabled || IsAdmin(context) || (context.Items[StoresItem] is IReadOnlyCollection<string> allowed && allowed.Contains(store, StringComparer.Ordinal));
 
     public bool NetworkRestricted => !_networks.IsEmpty;
 
@@ -215,9 +205,10 @@ internal sealed class DashboardSecurity
         }
 
         TokenClaims? claims;
+        IReadOnlyList<string>? stores;
         try
         {
-            claims = string.IsNullOrEmpty(token) ? null : await ValidateAsync(token, context.RequestAborted).ConfigureAwait(false);
+            (claims, stores) = string.IsNullOrEmpty(token) ? (null, null) : await ValidateAsync(token, context.RequestAborted).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -237,6 +228,7 @@ internal sealed class DashboardSecurity
         context.Items[UsernameItem] = claims.Username;
         context.Items[ExpiresItem] = claims.ExpiresAt;
         context.Items[AdminItem] = IsAdminToken(claims);
+        context.Items[StoresItem] = stores ?? [];
         context.User = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(ClaimTypes.Name, claims.Username), new Claim("jti", claims.TokenId)], "PowerTraces.Dashboard"));
         return null;
@@ -260,17 +252,19 @@ internal sealed class DashboardSecurity
             var isAdmin = IsAdmin(context);
             return Results.Ok(new SessionResponse(
                 (string)context.Items[UsernameItem]!, (DateTimeOffset)context.Items[ExpiresItem]!,
-                isAdmin, CanChangePassword: !isAdmin && _accounts is not null,
-                CanManageAccounts: isAdmin && _accounts is not null, AccountsProblem: isAdmin ? _accountsProblem : null,
-                AccountStore: isAdmin ? _accountStore : null, AccountStoreChosen: _accountStoreChosen, StoreCount: isAdmin ? _storeCount : 0));
+                isAdmin, CanChangePassword: !isAdmin,
+                CanManageAccounts: isAdmin && _stores.Any(s => s.Accounts is not null)));
         });
 
         protectedApi.MapPost("/auth/password", (ChangePasswordRequest request, HttpContext context) => ChangeOwnPasswordAsync(request, context));
     }
 
-    /// <summary>User and API key management, under <c>api/admin</c>, for admins only.</summary>
-    public void MapAdminEndpoints(IEndpointRouteBuilder protectedApi)
+    /// <summary>The users and API keys of the store <paramref name="store"/>, under
+    /// <c>admin</c> in that store's API, for admins only.</summary>
+    public void MapAdminEndpoints(IEndpointRouteBuilder protectedApi, string store)
     {
+        Task<IResult> AsAdminAsync(HttpContext context, Func<PowerTracesAccounts, Task<IResult>> action) => this.AsAdminAsync(context, store, action);
+
         protectedApi.MapGet("/admin/users", (Func<HttpContext, Task<IResult>>)(context => AsAdminAsync(context, async accounts => Results.Ok(new UsersResponse(
             _passwordHashes.Keys.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
             await accounts.ListUsersAsync(context.RequestAborted).ConfigureAwait(false))))));
@@ -309,10 +303,10 @@ internal sealed class DashboardSecurity
         }));
     }
 
-    /// <summary>Runs <paramref name="action"/> for an admin: 404 without a login (there are no
-    /// admins then), 403 for anyone else, 503 when no store keeps the accounts; a refused change
-    /// is a 400 with the reason.</summary>
-    private async Task<IResult> AsAdminAsync(HttpContext context, Func<PowerTracesAccounts, Task<IResult>> action)
+    /// <summary>Runs <paramref name="action"/> on <paramref name="store"/>'s accounts for an admin:
+    /// 404 without a login (there are no admins then), 403 for anyone else, 400 when the store can't
+    /// keep accounts; a refused change is a 400 with the reason.</summary>
+    private async Task<IResult> AsAdminAsync(HttpContext context, string store, Func<PowerTracesAccounts, Task<IResult>> action)
     {
         if (!LoginEnabled)
         {
@@ -324,14 +318,14 @@ internal sealed class DashboardSecurity
             return Results.Json(new ErrorResponse("Only an admin can do this.", null), statusCode: StatusCodes.Status403Forbidden);
         }
 
-        if (_accounts is null)
+        if (AccountsOf(store) is not { } accounts)
         {
-            return Results.Json(new ErrorResponse(_accountsProblem ?? "No store keeps dashboard users and API keys.", null), statusCode: StatusCodes.Status503ServiceUnavailable);
+            return Results.Json(new ErrorResponse($"\"{store}\" can't keep dashboard users and API keys: it has no Settings table.", null), statusCode: StatusCodes.Status400BadRequest);
         }
 
         try
         {
-            return await action(_accounts).ConfigureAwait(false);
+            return await action(accounts).ConfigureAwait(false);
         }
         catch (AccountException ex)
         {
@@ -343,8 +337,9 @@ internal sealed class DashboardSecurity
         }
     }
 
-    /// <summary>A user from the database sets their own password, giving the current one. Their
-    /// other sessions end; this one gets a new token.</summary>
+    /// <summary>A user from the databases sets their own password, giving the current one: in
+    /// every store they're signed in to where it's still the current one. Their other sessions end;
+    /// this one gets a new token.</summary>
     private async Task<IResult> ChangeOwnPasswordAsync(ChangePasswordRequest request, HttpContext context)
     {
         if (!LoginEnabled)
@@ -352,7 +347,7 @@ internal sealed class DashboardSecurity
             return Results.NotFound();
         }
 
-        if (IsAdmin(context) || _accounts is null)
+        if (IsAdmin(context))
         {
             return Results.Json(new ErrorResponse("This account's password is set in the app's settings.", null), statusCode: StatusCodes.Status400BadRequest);
         }
@@ -365,17 +360,36 @@ internal sealed class DashboardSecurity
             return TooManyAttempts(context, wait);
         }
 
+        var signedIn = context.Items[StoresItem] as IReadOnlyList<string> ?? [];
         try
         {
-            if (await _accounts.CheckPasswordAsync(username, request.CurrentPassword ?? "", context.RequestAborted).ConfigureAwait(false) is null)
+            var matching = new List<(string Name, PowerTracesAccounts Accounts)>();
+            foreach (var name in signedIn)
+            {
+                if (AccountsOf(name) is { } accounts
+                    && await accounts.CheckPasswordAsync(username, request.CurrentPassword ?? "", context.RequestAborted).ConfigureAwait(false) is not null)
+                {
+                    matching.Add((name, accounts));
+                }
+            }
+
+            if (matching.Count == 0)
             {
                 _throttle.RecordFailure(address, now);
                 return Results.Json(new ErrorResponse("The current password is wrong.", null), statusCode: StatusCodes.Status400BadRequest);
             }
 
-            await _accounts.SetPasswordAsync(username, request.NewPassword ?? "", context.RequestAborted).ConfigureAwait(false);
-            var stamp = await _accounts.StampOfAsync(username, context.RequestAborted).ConfigureAwait(false);
-            return SignIn(context, username, UserTokenPrefix + stamp + "." + Guid.NewGuid().ToString("N"));
+            var stamps = new List<StoreStamp>();
+            foreach (var (name, accounts) in matching)
+            {
+                await accounts.SetPasswordAsync(username, request.NewPassword ?? "", context.RequestAborted).ConfigureAwait(false);
+                if (await accounts.StampOfAsync(username, context.RequestAborted).ConfigureAwait(false) is { } stamp)
+                {
+                    stamps.Add(new StoreStamp(name, stamp));
+                }
+            }
+
+            return SignIn(context, username, UserTokenId(stamps));
         }
         catch (AccountException ex)
         {
@@ -386,6 +400,12 @@ internal sealed class DashboardSecurity
             return Unavailable();
         }
     }
+
+    /// <summary>Whether the store's database can keep users and API keys (it has a Settings table).</summary>
+    public bool KeepsAccounts(string store) => AccountsOf(store) is not null;
+
+    private PowerTracesAccounts? AccountsOf(string store) =>
+        _stores.FirstOrDefault(s => string.Equals(s.Name, store, StringComparison.Ordinal)).Accounts;
 
     private static bool IsAdmin(HttpContext context) => context.Items[AdminItem] is true;
 
@@ -479,7 +499,7 @@ internal sealed class DashboardSecurity
         TokenClaims? claims = null;
         try
         {
-            claims = string.IsNullOrEmpty(token) ? null : await ValidateAsync(token, context.RequestAborted).ConfigureAwait(false);
+            claims = string.IsNullOrEmpty(token) ? null : (await ValidateAsync(token, context.RequestAborted).ConfigureAwait(false)).Claims;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -519,43 +539,68 @@ internal sealed class DashboardSecurity
         return basePath.Length == 0 ? "/" : basePath;
     }
 
-    private async Task<TokenClaims?> ValidateAsync(string token, CancellationToken ct)
+    /// <summary>The token's claims and the stores it opens now (null for an admin: every store);
+    /// no claims when it isn't valid, or opens no store any more.</summary>
+    private async Task<(TokenClaims? Claims, IReadOnlyList<string>? Stores)> ValidateAsync(string token, CancellationToken ct)
     {
         var claims = _tokens!.Validate(token, DateTimeOffset.UtcNow);
         if (claims is null || _revoked.ContainsKey(claims.TokenId))
         {
-            return null;
+            return (null, null);
         }
 
         // An admin removed from the configuration loses access at once, not when their token expires.
         if (IsAdminToken(claims))
         {
-            return claims;
+            return (claims, null);
         }
 
-        // A user from the database: only while they still exist with the same password, and while
-        // no admin of the same name was added to the settings since.
-        if (_accounts is null || _passwordHashes.ContainsKey(claims.Username) || !claims.TokenId.StartsWith(UserTokenPrefix, StringComparison.Ordinal))
+        // A user from the databases: in each store they signed in to, only while they still exist
+        // there with the same password, and while no admin of the same name was added to the
+        // settings since.
+        if (_passwordHashes.ContainsKey(claims.Username) || ParseUserTokenId(claims.TokenId) is not { } signedIn)
         {
-            return null;
+            return (null, null);
         }
 
-        var rest = claims.TokenId[UserTokenPrefix.Length..];
-        var dot = rest.IndexOf('.');
-        if (dot <= 0)
+        var open = new List<string>();
+        Exception? failure = null;
+        foreach (var (name, stamp) in signedIn)
         {
-            return null;
+            if (AccountsOf(name) is not { } accounts)
+            {
+                continue;
+            }
+
+            try
+            {
+                var current = await accounts.StampOfAsync(claims.Username, ct).ConfigureAwait(false);
+                if (current is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(current), Encoding.UTF8.GetBytes(stamp)))
+                {
+                    open.Add(name);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // That store's database can't be read right now: the others still open.
+                failure = ex;
+            }
         }
 
-        var stamp = await _accounts.StampOfAsync(claims.Username, ct).ConfigureAwait(false);
-        return stamp is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(stamp), Encoding.UTF8.GetBytes(rest[..dot])) ? claims : null;
+        if (open.Count == 0 && failure is not null)
+        {
+            throw failure;
+        }
+
+        return open.Count == 0 ? (null, null) : (claims, open);
     }
 
     private bool IsAdminToken(TokenClaims claims) =>
         claims.TokenId.StartsWith(AdminTokenPrefix, StringComparison.Ordinal) && _passwordHashes.ContainsKey(claims.Username);
 
     /// <summary>The new token's id when the password is right: an admin's from the settings, or
-    /// else a user's from the database; null otherwise.</summary>
+    /// else a user's, listing every store where the user has that name and password; null when
+    /// none has. A store that can't be reached is skipped (and reported); when none can, this throws.</summary>
     private async Task<string?> CheckPasswordAsync(string? username, string? password, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
@@ -572,13 +617,71 @@ internal sealed class DashboardSecurity
             return matches ? AdminTokenPrefix + Guid.NewGuid().ToString("N") : null;
         }
 
-        if (_accounts is null)
+        var stamps = new List<StoreStamp>();
+        Exception? failure = null;
+        var reachable = 0;
+        foreach (var (name, accounts) in _stores)
+        {
+            if (accounts is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                if (await accounts.CheckPasswordAsync(username, password, ct).ConfigureAwait(false) is { } stamp)
+                {
+                    stamps.Add(new StoreStamp(name, stamp));
+                }
+
+                reachable++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                failure = ex;
+            }
+        }
+
+        if (stamps.Count == 0 && reachable == 0 && failure is not null)
+        {
+            throw failure;
+        }
+
+        return stamps.Count == 0 ? null : UserTokenId(stamps);
+    }
+
+    private sealed record StoreStamp(string Store, string Stamp);
+
+    private static string UserTokenId(IEnumerable<StoreStamp> stamps)
+    {
+        var json = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(stamps.Select(s => new[] { s.Store, s.Stamp }).ToArray());
+        return UserTokenPrefix + Guid.NewGuid().ToString("N") + "." + Convert.ToBase64String(json).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+
+    private static List<StoreStamp>? ParseUserTokenId(string tokenId)
+    {
+        if (!tokenId.StartsWith(UserTokenPrefix, StringComparison.Ordinal))
         {
             return null;
         }
 
-        var stamp = await _accounts.CheckPasswordAsync(username, password, ct).ConfigureAwait(false);
-        return stamp is null ? null : UserTokenPrefix + stamp + "." + Guid.NewGuid().ToString("N");
+        var dot = tokenId.IndexOf('.', UserTokenPrefix.Length);
+        if (dot < 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var encoded = tokenId[(dot + 1)..].Replace('-', '+').Replace('_', '/');
+            encoded = encoded.PadRight(encoded.Length + ((4 - (encoded.Length % 4)) % 4), '=');
+            var pairs = System.Text.Json.JsonSerializer.Deserialize<string[][]>(Convert.FromBase64String(encoded));
+            return pairs?.Where(p => p.Length == 2).Select(p => new StoreStamp(p[0], p[1])).ToList();
+        }
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
     }
 
     private static readonly byte[] UnknownUserHash = RandomNumberGenerator.GetBytes(32);
@@ -595,8 +698,7 @@ internal sealed class DashboardSecurity
 
     private sealed record LoginResponse(string Username, DateTimeOffset ExpiresAt, string Token);
 
-    private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt, bool IsAdmin, bool CanChangePassword, bool CanManageAccounts, string? AccountsProblem,
-        string? AccountStore, bool AccountStoreChosen, int StoreCount);
+    private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt, bool IsAdmin, bool CanChangePassword, bool CanManageAccounts);
 
     internal sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
 

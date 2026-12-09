@@ -1,10 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
-using PowerTraces.Dashboard;
 using PowerTraces.Dashboard.Accounts;
-using PowerTraces.Dashboard.Query;
 using OpenTelemetry.Proto.Collector.Logs.V1;
 using OpenTelemetry.Proto.Collector.Trace.V1;
 using PowerTraces.Internal;
@@ -41,38 +38,15 @@ internal sealed class CollectorHandler
     private readonly PowerTracesCollectorOptions _options;
     private readonly CollectorStores _stores;
     private readonly NetworkAllowList _networks;
-    // The keys from the settings, as base64 SHA-256 hashes: a key is checked by one lookup.
-    private readonly HashSet<string> _keyHashes;
-    private readonly Lazy<PowerTracesAccounts?> _accounts;
-
-    // The keys admins added on the dashboard, as last read (the account store caches them, so this
-    // reads the database at most every PowerTracesAccounts.CacheFor): kept when the database can't
-    // be read for a while, so senders aren't turned away because of it. Null until read once.
-    private ApiKeyIndex? _storedKeys;
-    private DateTime _retryStoredKeysAt;
     private readonly KeyRateLimiter _rateLimiter = new();
 
-    public CollectorHandler(PowerTracesCollectorOptions options, CollectorStores stores, IServiceProvider services)
+    public CollectorHandler(PowerTracesCollectorOptions options, CollectorStores stores)
     {
         _options = options;
         _stores = stores;
         // A broken entry already turned the collector off (DisabledReason); an empty list then
         // keeps the constructor from throwing.
         _networks = options.DisabledReason is null ? new NetworkAllowList(options.AllowedNetworks) : new NetworkAllowList([]);
-        _keyHashes = new HashSet<string>(options.ApiKeys.Select(k => Convert.ToBase64String(Hash(k))), StringComparer.Ordinal);
-        _accounts = new Lazy<PowerTracesAccounts?>(() =>
-        {
-            var registered = (PowerTracesDashboardSources.Catalog(services)?.Entries ?? []).Select(e => (e.Name, e.Store));
-            var mainDatabase = services.GetService<PowerTracesOptions>()?.MainDatabase;
-            var accounts = PowerTracesAccounts.Pick(registered, mainDatabase, out var problem, out _);
-            if (problem is not null && !string.IsNullOrWhiteSpace(mainDatabase))
-            {
-                PowerTracesProblems.For(services).Report("Collector", PowerTracesProblemSeverity.Warning,
-                    problem + $" Only the {nameof(PowerTracesCollectorOptions.ApiKeys)} from the settings are accepted.");
-            }
-
-            return accounts;
-        });
     }
 
     public PowerTracesCollectorOptions Options => _options;
@@ -127,8 +101,10 @@ internal sealed class CollectorHandler
             : new(CollectorOutcome.Ok, new ExportLogsServiceResponse(), null);
     }
 
-    /// <summary>Network, then API key (and, for a key with settings, its site, signals and rate
-    /// limit), then the store header. Null when the request may go on.</summary>
+    /// <summary>Network, then the store header, then the API key: each store accepts only the keys
+    /// added to it on the dashboard (and, for a frontend key, only from its sites, for what it may
+    /// send, within its rate limit). The request goes to the stores whose key it is. Null when the
+    /// request may go on.</summary>
     private async Task<((CollectorOutcome Outcome, string Error)? Refused, IReadOnlyList<CollectorStore>? Stores)> CheckAsync(HttpContext context, string signal)
     {
         if (_options.DisabledReason is not null || _stores.All.Count == 0)
@@ -142,106 +118,112 @@ internal sealed class CollectorHandler
             return ((CollectorOutcome.Forbidden, "This address may not send telemetry here."), null);
         }
 
-        // A key is needed once there's any: from the settings, or added by an admin on the dashboard.
-        var stored = await StoredKeysAsync(context.RequestAborted).ConfigureAwait(false);
-        var given = GivenKey(context.Request);
-        var matches = false;
-        if (given is not null)
-        {
-            var hash = Hash(given);
-            if (_keyHashes.Contains(Convert.ToBase64String(hash)))
-            {
-                matches = true;
-            }
-            else if (stored?.Find(hash) is { } key)
-            {
-                // A frontend key is only good from its sites (see ApiKeyHosts), for what it may send.
-                if (key.Frontend && !ApiKeyHosts.Allows(key.Hosts, RequestOrigin(context.Request)))
-                {
-                    return ((CollectorOutcome.WrongSite, "This API key can't be used from this site."), null);
-                }
-
-                if (!key.AllowsSignal(signal))
-                {
-                    return ((CollectorOutcome.WrongSite, $"This API key may not send {signal}."), null);
-                }
-
-                if (key.RequestsPerMinute is { } limit && !_rateLimiter.TryAcquire(key.Id, limit, out var retryAfter))
-                {
-                    context.Response.Headers["Retry-After"] = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    return ((CollectorOutcome.RateLimited, $"This API key's limit of {limit} requests a minute is used up. Try again later."), null);
-                }
-
-                matches = true;
-            }
-        }
-
-        if (!matches)
-        {
-            if (stored is null)
-            {
-                // The stored keys were never read: whether a key is needed, and which, isn't known yet.
-                return ((CollectorOutcome.Unavailable, "The collector can't check API keys right now. Try again later."), null);
-            }
-
-            if (_keyHashes.Count > 0 || stored.Count > 0)
-            {
-                return ((CollectorOutcome.Unauthenticated, "A valid API key is required (x-api-key or Authorization: Bearer)."), null);
-            }
-        }
-
         var header = string.IsNullOrEmpty(_options.StoreHeader) ? null : context.Request.Headers[_options.StoreHeader].ToString();
-        var stores = _stores.Select(header, out var error);
-        return stores is null ? ((CollectorOutcome.BadRequest, error!), null) : (null, stores);
+        var named = !string.IsNullOrWhiteSpace(header);
+        var candidates = _stores.Select(header, out var error);
+        if (candidates is null)
+        {
+            return ((CollectorOutcome.BadRequest, error!), null);
+        }
+
+        if (GivenKey(context.Request) is not { } given)
+        {
+            return ((CollectorOutcome.Unauthenticated, "An API key is required (x-api-key or Authorization: Bearer)."), null);
+        }
+
+        var hash = Hash(given);
+        var allowed = new List<CollectorStore>();
+        (CollectorOutcome Outcome, string Error)? firstRefusal = null;
+        var unknown = false;
+        foreach (var store in candidates)
+        {
+            var keys = await store.KeysAsync(context.RequestAborted).ConfigureAwait(false);
+            if (keys is null)
+            {
+                // This store's keys were never read: whether the key is one of them isn't known yet.
+                unknown = true;
+                continue;
+            }
+
+            if (keys.Find(hash) is not { } key)
+            {
+                if (named)
+                {
+                    firstRefusal ??= (CollectorOutcome.WrongSite, $"This API key can't send to \"{store.Name}\".");
+                }
+
+                continue;
+            }
+
+            // A frontend key is only good from its sites (see ApiKeyHosts), for what it may send.
+            if (key.Frontend && !ApiKeyHosts.Allows(key.Hosts, RequestOrigin(context.Request)))
+            {
+                firstRefusal ??= (CollectorOutcome.WrongSite, "This API key can't be used from this site.");
+                continue;
+            }
+
+            if (!key.AllowsSignal(signal))
+            {
+                firstRefusal ??= (CollectorOutcome.WrongSite, $"This API key may not send {signal}.");
+                continue;
+            }
+
+            if (key.RequestsPerMinute is { } limit && !_rateLimiter.TryAcquire(key.Id, limit, out var retryAfter))
+            {
+                context.Response.Headers["Retry-After"] = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                firstRefusal ??= (CollectorOutcome.RateLimited, $"This API key's limit of {limit} requests a minute is used up. Try again later.");
+                continue;
+            }
+
+            allowed.Add(store);
+        }
+
+        // Every store named in the header, or at least one store, must take the key.
+        if (named && firstRefusal is { } refusedNamed)
+        {
+            return (refusedNamed, null);
+        }
+
+        if (allowed.Count > 0 && !(named && unknown))
+        {
+            return (null, allowed);
+        }
+
+        if (unknown)
+        {
+            return ((CollectorOutcome.Unavailable, "The collector can't check API keys right now. Try again later."), null);
+        }
+
+        return (firstRefusal ?? (CollectorOutcome.Unauthenticated, "A valid API key is required (x-api-key or Authorization: Bearer)."), null);
     }
 
     /// <summary>Whether a browser on <paramref name="origin"/> may send here (CORS): only when a
-    /// frontend key added on the dashboard is for that site. Server keys don't open the collector
-    /// to every website.</summary>
+    /// frontend key added on the dashboard, to any store, is for that site. Server keys don't open
+    /// the collector to every website.</summary>
     public async Task<bool> AllowsBrowserOriginAsync(string origin, CancellationToken ct)
     {
-        if (_options.DisabledReason is not null || await StoredKeysAsync(ct).ConfigureAwait(false) is not { } stored)
+        if (_options.DisabledReason is not null)
         {
             return false;
         }
 
-        foreach (var key in stored.Keys)
+        foreach (var store in _stores.All)
         {
-            if (key.Frontend && key.Hosts.Count > 0 && ApiKeyHosts.Allows(key.Hosts, origin))
+            if (await store.KeysAsync(ct).ConfigureAwait(false) is not { } keys)
             {
-                return true;
+                continue;
+            }
+
+            foreach (var key in keys.Keys)
+            {
+                if (key.Frontend && key.Hosts.Count > 0 && ApiKeyHosts.Allows(key.Hosts, origin))
+                {
+                    return true;
+                }
             }
         }
 
         return false;
-    }
-
-    /// <summary>The keys admins added on the dashboard, indexed by hash (cached by the account
-    /// store); the last ones read when the database can't be reached; null when they were never
-    /// read.</summary>
-    private async Task<ApiKeyIndex?> StoredKeysAsync(CancellationToken ct)
-    {
-        if (_accounts.Value is not { } accounts)
-        {
-            return ApiKeyIndex.Empty;
-        }
-
-        if (_storedKeys is not null && DateTime.UtcNow < _retryStoredKeysAt)
-        {
-            return _storedKeys;
-        }
-
-        try
-        {
-            _storedKeys = await accounts.ApiKeyIndexAsync(ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // Not every request should wait on a database that's down: try again in a few seconds.
-            _retryStoredKeysAt = DateTime.UtcNow.AddSeconds(5);
-        }
-
-        return _storedKeys;
     }
 
     /// <summary>The site a request comes from: its Origin, or its Referer without one.</summary>

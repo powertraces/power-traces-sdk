@@ -22,8 +22,8 @@ public sealed class PowerTracesDashboardSecurityOptions
 {
     /// <summary>The admin accounts: user name → password (case-sensitive). Leave empty for no login.
     /// Admins can do everything, and add the other users (and the collector's API keys) from the
-    /// dashboard; those are kept in the database named by <c>PowerTraces:MainDatabase</c> (default:
-    /// the first), not here. Read passwords from configuration or a secret store, never from
+    /// dashboard; those are kept in each database (the dashboard's active one), not here: a user sees
+    /// only the databases that know them, and an API key writes only to the databases that keep it. Read passwords from configuration or a secret store, never from
     /// source.</summary>
     public IDictionary<string, string> Admins { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -33,10 +33,6 @@ public sealed class PowerTracesDashboardSecurityOptions
         Admins[username] = password;
         return this;
     }
-
-    /// <summary>The database that keeps the users and API keys admins add: from
-    /// <see cref="PowerTracesOptions.MainDatabase"/>.</summary>
-    internal string? MainDatabase { get; set; }
 
     /// <summary>The secret the tokens are signed with: at least 32 characters, from configuration
     /// or a secret store. Set it whenever the app runs on more than one server, or people should

@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PowerTraces.Dashboard;
+using PowerTraces.Dashboard.Accounts;
 using PowerTraces.Exporters;
 using PowerTraces.Storage;
 
@@ -9,10 +10,17 @@ namespace PowerTraces.Collector.Internal;
 
 /// <summary>One store the collector writes to, with the state the exporter keeps per writer:
 /// which traces were found to be ignored (so their later spans are dropped too) and which traces
-/// already have spans stored (so they can be purged once their root turns out to be ignored).</summary>
-internal sealed class CollectorStore(string name, PowerTracesDatabaseProvider provider, IStorageWriter writer, int maxConcurrentWrites)
+/// already have spans stored (so they can be purged once their root turns out to be ignored); and
+/// the API keys admins added to it on the dashboard, the only keys it accepts.</summary>
+internal sealed class CollectorStore(string name, PowerTracesDatabaseProvider provider, IStorageWriter writer, int maxConcurrentWrites, PowerTracesAccounts? accounts)
 {
     private const int RecentTraceCapacity = 10_000;
+
+    // The keys as last read (the accounts cache them, so this reads the database at most every
+    // PowerTracesAccounts.CacheFor): kept when the database can't be read for a while, so senders
+    // aren't turned away because of it. Null until read once.
+    private ApiKeyIndex? _keys;
+    private DateTime _retryKeysAt;
 
     public string Name { get; } = name;
     public PowerTracesDatabaseProvider Provider { get; } = provider;
@@ -20,6 +28,33 @@ internal sealed class CollectorStore(string name, PowerTracesDatabaseProvider pr
     public SemaphoreSlim WriteSlots { get; } = new(maxConcurrentWrites, maxConcurrentWrites);
     public RecentTraceIds IgnoredTraces { get; } = new(RecentTraceCapacity);
     public RecentTraceIds TracesWithStoredChildren { get; } = new(RecentTraceCapacity);
+
+    /// <summary>This store's API keys, indexed by hash; the last ones read when its database can't
+    /// be reached; null when they were never read. Empty for a store without a Settings table.</summary>
+    public async Task<ApiKeyIndex?> KeysAsync(CancellationToken ct)
+    {
+        if (accounts is null)
+        {
+            return ApiKeyIndex.Empty;
+        }
+
+        if (_keys is not null && DateTime.UtcNow < _retryKeysAt)
+        {
+            return _keys;
+        }
+
+        try
+        {
+            _keys = await accounts.ApiKeyIndexAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Not every request should wait on a database that's down: try again in a few seconds.
+            _retryKeysAt = DateTime.UtcNow.AddSeconds(5);
+        }
+
+        return _keys;
+    }
 }
 
 /// <summary>Finds the databases the collector writes to — every one added to
@@ -280,7 +315,14 @@ internal sealed class CollectorStores
                 continue;
             }
 
-            stores.Add(new CollectorStore(source.Name, source.Provider, writer, options.MaxConcurrentWritesPerStore));
+            var accounts = PowerTracesDashboardSources.GetStore(services, source.Name) is { } store ? PowerTracesAccounts.For(store) : null;
+            if (accounts is null)
+            {
+                problems.Report(Part, PowerTracesProblemSeverity.Warning,
+                    $"Database \"{source.Name}\" can't keep API keys (it has no Settings table), so the collector never writes to it.");
+            }
+
+            stores.Add(new CollectorStore(source.Name, source.Provider, writer, options.MaxConcurrentWritesPerStore, accounts));
         }
 
         if (stores.Count == 0)

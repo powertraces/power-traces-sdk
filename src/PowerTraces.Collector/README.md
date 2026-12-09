@@ -96,24 +96,23 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 ## Who may send
 
 ```csharp
-.AddCollector(o =>
-{
-    o.ApiKeys.Add(builder.Configuration["CollectorApiKey"]!);   // from secrets, never source;
-                                                                // or PowerTraces:Collector:ApiKeys
-    o.AllowedNetworks.Add("10.0.0.0/8");
-})
+.AddCollector(o => o.AllowedNetworks.Add("10.0.0.0/8"))
 ```
 
-- **API keys:** an admin creates and revokes them on the dashboard's **API keys** page (see the
-  [dashboard README](../PowerTraces.Dashboard#users-and-api-keys)); they're kept in the database,
-  so there's nothing to configure. Keys in `ApiKeys` in the settings work too. Once there's a key
-  of either kind, each request must carry one, as `x-api-key: <key>` or
-  `Authorization: Bearer <key>`; with none at all, anyone who can reach the collector may send. A
-  key added or revoked on the dashboard counts within 30 seconds (at once when the dashboard runs
-  in the same app). On the sending side:
-  `OTEL_EXPORTER_OTLP_HEADERS=x-api-key=<key>`. Without one, the collector answers HTTP 401 or gRPC
-  `UNAUTHENTICATED`. Checking a key doesn't read the database: the keys are cached, indexed by
-  hash, and read again at most every 30 seconds.
+- **API keys:** every request must carry one, as `x-api-key: <key>` or
+  `Authorization: Bearer <key>`; on the sending side, `OTEL_EXPORTER_OTLP_HEADERS=x-api-key=<key>`.
+  An admin creates and revokes them on the dashboard's **API keys** page (see the
+  [dashboard README](../PowerTraces.Dashboard#users-and-api-keys)). Each database keeps its own
+  keys, so there's nothing to configure:
+  - A request goes only to the databases that keep its key (of those it would go to). A database
+    without any key gets nothing from the collector; until a key is added somewhere, the collector
+    accepts nothing. The app's own exporter writes to its databases directly and needs no key.
+  - A sender that names a database in `x-powertraces-store` whose keys don't include its key is
+    refused (HTTP 403 / gRPC `PERMISSION_DENIED`). Without a key, or with one no database keeps,
+    the answer is HTTP 401 or gRPC `UNAUTHENTICATED`.
+  - A key added or revoked on the dashboard counts within 30 seconds (at once when the dashboard
+    runs in the same app). Checking a key doesn't read the database: each database's keys are
+    cached, indexed by hash, and read again at most every 30 seconds.
 - **Server and frontend keys:** a key added on the dashboard is either for servers or for a web
   app's frontend.
   - A **server key** is accepted from any sender and may send traces and logs.
@@ -136,8 +135,6 @@ straight away. Set `StoreHeader = null` to turn the choice off.
     `RESOURCE_EXHAUSTED` with `Retry-After`. The allowance refills evenly over the minute. It's
     counted in memory on each server, so with several collector servers, each allows the full
     rate.
-
-  Keys in `ApiKeys` in the settings are server keys without a rate limit.
 - **`AllowedNetworks`:** single addresses or CIDR ranges. Other senders get HTTP 403 or gRPC
   `PERMISSION_DENIED`. Behind a proxy or load balancer, apply forwarded headers
   (`UseForwardedHeaders`, trusting only your proxy), or every sender looks like the proxy.
@@ -154,7 +151,6 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 | `EnableGrpc` / `EnableHttp` | `true` | Which OTLP transports to serve. |
 | `Hosts` | any | Hosts and ports the collector answers on, e.g. `*:4317` and `*:4318`. |
 | `HttpPrefix` | none | Path in front of `/v1/traces` and `/v1/logs`, e.g. `"/otlp"`. gRPC paths are fixed. |
-| `ApiKeys` | none | Keys from the settings that senders may present, besides the keys admins add on the dashboard. With neither: no key needed. |
 | `AllowedNetworks` | any | Addresses and CIDR ranges allowed to send. |
 | `StoreHeader` | `x-powertraces-store` | Header a sender uses to pick databases; `null` turns it off. |
 | `MaxRequestBytes` | 8 MB | Largest request, after decompression. |
@@ -169,11 +165,9 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 {
   "PowerTraces": {
     "SqlServer": { "Production": "" },
-    "MainDatabase": "Production",
     "Collector": {
       "Hosts": [ "*:4317", "*:4318" ],
       "Databases": [ "Production" ],
-      "ApiKeys": [ "" ],
       "AllowedNetworks": [ "10.0.0.0/8" ],
       "ExcludePaths": [ "^/health$" ],
       "MaxConcurrentWritesPerStore": 4
@@ -182,13 +176,8 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 }
 ```
 
-Leave the keys empty in the file and supply them from user secrets or environment variables
-(`PowerTraces__Collector__ApiKeys__0=...`). An empty key turns the collector off (it refuses every
-request with 503) and is reported on the dashboard, so a missing secret can't leave it open.
-
-The keys admins add on the dashboard are kept in `PowerTraces:MainDatabase` (default: the first
-database); when the collector runs in another app than the dashboard, set the same `MainDatabase`
-in both.
+The API keys aren't in the settings: they're kept in each database, so when the collector runs in
+another app than the dashboard, both see the same keys as long as they use the same databases.
 
 Setup problems never stop the app, and nothing is checked at startup: a missing database, an
 unknown database name or an invalid pattern is logged and shown on the dashboard, and the collector answers 503 (gRPC `UNAVAILABLE`) until

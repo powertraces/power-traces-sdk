@@ -44,7 +44,8 @@ export function SourceGate({ children }: { children: ReactNode }) {
           if (stale) {
             window.history.replaceState(null, "", `${mountBase}${stale[1] ?? "/"}${window.location.search}${window.location.hash}`)
           }
-          setApiSource(null)
+          // Still the store's own API: a user may see only one store, and not the first.
+          setApiSource(sources[0].slug)
           setState({ sources, current: null })
           return
         }

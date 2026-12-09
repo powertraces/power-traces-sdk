@@ -36,13 +36,6 @@ public sealed class PowerTracesCollectorOptions
     /// service paths.</summary>
     public string HttpPrefix { get; set; } = "";
 
-    /// <summary>Keys that senders must present, as <c>x-api-key: &lt;key&gt;</c> or
-    /// <c>Authorization: Bearer &lt;key&gt;</c> (set them on the sending side with
-    /// <c>OTEL_EXPORTER_OTLP_HEADERS</c>). Admins can also add keys on the dashboard (kept in the
-    /// database named by <c>PowerTraces:MainDatabase</c>): both kinds are accepted. With none of either, no
-    /// key is needed. Read keys from configuration or a secret store, never from source.</summary>
-    public IList<string> ApiKeys { get; } = [];
-
     /// <summary>The only addresses allowed to send: single addresses or CIDR ranges
     /// (<c>"10.0.0.0/8"</c>). Empty (the default): any address. Behind a proxy, the app must apply
     /// forwarded headers, or every sender looks like the proxy.</summary>
@@ -136,11 +129,6 @@ public sealed class PowerTracesCollectorOptions
                 ExcludePaths.Remove(pattern);
                 problems.Report(Part, PowerTracesProblemSeverity.Warning, $"ExcludePaths: '{pattern}' isn't a valid regular expression and is ignored ({ex.Message}).");
             }
-        }
-
-        if (ApiKeys.Any(string.IsNullOrWhiteSpace))
-        {
-            Disable(problems, $"{nameof(ApiKeys)} has an empty key (a secret that wasn't supplied?). Fill it in (user secrets, environment variable) or remove it.");
         }
 
         try

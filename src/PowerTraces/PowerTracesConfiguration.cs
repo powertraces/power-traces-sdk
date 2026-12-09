@@ -16,7 +16,6 @@ namespace PowerTraces;
 ///     "Archive":   { "ConnectionString": "Host=...", "MaxConcurrentQueries": 4 }
 ///   },
 ///   "Schema": "powertraces",                            // shared by every database
-///   "MainDatabase": "Analytics",                        // keeps dashboard accounts and API keys
 ///   "Exporter":  { "Databases": ["Analytics"], ...PowerTracesExporterOptions },
 ///   "Collector": { "Databases": ["Archive"], ...PowerTracesCollectorOptions },
 ///   "Dashboard": { "Path": "/otel", "Title": "...", "Admins": [...], ... }

@@ -123,25 +123,22 @@ Admins see two more pages:
   Any key can have a rate limit. Change a key's settings later with **Edit**; the key itself
   stays the same.
 
-Both are kept in a database's Settings table, which every built-in database has, so nothing is added
-to the configuration and every server sharing the database sees the same users and keys (within
-30 seconds; at once on the server where the change was made). Passwords are stored as
-PBKDF2-SHA256 hashes with a random salt, API keys as SHA-256 hashes.
+Each database keeps its own users and keys, in its Settings table (every built-in database has
+one), so nothing is added to the configuration and every server sharing a database sees the same
+users and keys (within 30 seconds; at once on the server where the change was made). Passwords are
+stored as PBKDF2-SHA256 hashes with a random salt, API keys as SHA-256 hashes.
 
-With several databases, say which one keeps them with `MainDatabase` (in the collector's app too,
-if it runs in another one):
+With several databases, both pages manage the one picked in the sidebar:
 
-```json
-{ "PowerTraces": { "MainDatabase": "Main" } }
-```
+- **Signing in** checks the name and password against every database. The user sees only the
+  databases where they matched; with no match anywhere, they can't sign in. Admins see them all.
+  A user's new password is set in every database they signed in to.
+- **An API key** writes only to the databases that keep it. A database with no key gets nothing
+  from the collector (the app's own exporter writes to it directly and needs none).
 
-Left unset, the first database keeps them, and the dashboard lists that as a setup problem until
-one is chosen: otherwise reordering the databases would silently move the accounts to an empty
-list. Both pages say which database keeps them.
-
-The API behind the pages, for admins only: `GET`/`POST api/admin/users`,
-`PUT api/admin/users/{name}/password`, `DELETE api/admin/users/{name}`, `GET`/`POST
-api/admin/api-keys` and `DELETE api/admin/api-keys/{id}`. A user's own password:
+The API behind the pages, for admins only, per database (`api/src/{slug}/admin/...`; plain
+`api/admin/...` is the first): `GET`/`POST admin/users`, `PUT admin/users/{name}/password`,
+`DELETE admin/users/{name}`, `GET`/`POST admin/api-keys` and `DELETE admin/api-keys/{id}`. A user's own password:
 `POST api/auth/password` with `{"currentPassword": "...", "newPassword": "..."}`.
 
 The older `MapPowerTracesDashboard(path, provider, username, password)` arguments still work and
@@ -218,8 +215,7 @@ app.UseForwardedHeaders();
 - **`Hosts`** keeps the dashboard to some hosts or ports, e.g. `"*:5000"`, when the app serves other
   things on other ports.
 - **`Admins`** holds only the admins (other users are added on the dashboard); left out, there's
-  no login. **`PowerTraces:MainDatabase`** names the database that keeps the users and API keys
-  admins add (default: the first). And **`AllowedNetworks`** left out accepts every address.
+  no login; the users and API keys admins add are kept in each database. And **`AllowedNetworks`** left out accepts every address.
 - **Callbacks.** `.AddDashboard(o => ...)` and `services.Configure<PowerTracesDashboardMountOptions>(...)`
   work alongside, for anything set in code; they run after the configuration. In code, the
   page's settings are under `o.Ui` and the sign-in ones under `o.Security`.
