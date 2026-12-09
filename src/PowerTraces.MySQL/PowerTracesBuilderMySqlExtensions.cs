@@ -26,15 +26,16 @@ public static class PowerTracesBuilderMySqlExtensions
         }
     }
 
-    /// <summary>Adds MySQL/MariaDB stores: every store under <c>PowerTraces:Stores</c> with
-    /// <c>"Provider": "MySql"</c>, or, without a <c>Stores</c> section, one store from
-    /// <c>PowerTraces:ConnectionString</c> (or <c>ConnectionStrings:PowerTraces</c>). The
-    /// dashboard, the collector and <c>.AddExporter()</c> all use these stores.</summary>
+    /// <summary>Adds the MySql databases listed under <c>PowerTraces:MySql</c>: one connection
+    /// string (<c>"MySql": "..."</c>), or several by name (<c>"MySql": { "Main": "...", "Staging": "..." }</c>).
+    /// Each name is what the dashboard shows. Without that section, and when it's the only kind
+    /// added, <c>ConnectionStrings:PowerTraces</c> is used. The
+    /// dashboard, the collector and <c>.AddExporter()</c> all use these databases.</summary>
     public static PowerTracesBuilder AddMySql(this PowerTracesBuilder builder) =>
-        builder.UseStoreProvider(Provider, useDefaultConnectionString: true);
+        builder.UseStoreProvider(Provider);
 
     /// <summary>Adds one MySQL/MariaDB store set up in code, named <paramref name="name"/> (the name the
-    /// dashboard's source picker shows and <c>Stores</c> settings refer to).</summary>
+    /// dashboard shows, and that <c>Exporter:Databases</c> and <c>Collector:Databases</c> refer to).</summary>
     /// <param name="builder">What <c>AddPowerTraces(...)</c> returned.</param>
     /// <param name="name">The store's name, unique among the app's stores.</param>
     /// <param name="connectionString">The database's connection string.</param>

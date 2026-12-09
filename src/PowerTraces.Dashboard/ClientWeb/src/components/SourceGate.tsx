@@ -134,7 +134,7 @@ function NoSources() {
           <ProblemList problems={data} className="mt-5 text-[13px]" />
         ) : (
           <p className="mt-5 text-[13px] text-[var(--text-muted)]">
-            Add a store to <code>services.AddPowerTraces(...)</code>, e.g. <code>.AddSqlServer()</code> with <code>PowerTraces:ConnectionString</code>.
+            Add a database to <code>services.AddPowerTraces()</code>, e.g. <code>.AddSqlServer()</code> with <code>PowerTraces:SqlServer</code> set to a connection string.
           </p>
         )}
       </div>

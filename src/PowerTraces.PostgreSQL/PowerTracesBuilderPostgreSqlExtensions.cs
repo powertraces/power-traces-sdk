@@ -26,15 +26,16 @@ public static class PowerTracesBuilderPostgreSqlExtensions
         }
     }
 
-    /// <summary>Adds PostgreSQL stores: every store under <c>PowerTraces:Stores</c> with
-    /// <c>"Provider": "PostgreSql"</c>, or, without a <c>Stores</c> section, one store from
-    /// <c>PowerTraces:ConnectionString</c> (or <c>ConnectionStrings:PowerTraces</c>). The
-    /// dashboard, the collector and <c>.AddExporter()</c> all use these stores.</summary>
+    /// <summary>Adds the PostgreSql databases listed under <c>PowerTraces:PostgreSql</c>: one connection
+    /// string (<c>"PostgreSql": "..."</c>), or several by name (<c>"PostgreSql": { "Main": "...", "Staging": "..." }</c>).
+    /// Each name is what the dashboard shows. Without that section, and when it's the only kind
+    /// added, <c>ConnectionStrings:PowerTraces</c> is used. The
+    /// dashboard, the collector and <c>.AddExporter()</c> all use these databases.</summary>
     public static PowerTracesBuilder AddPostgreSql(this PowerTracesBuilder builder) =>
-        builder.UseStoreProvider(Provider, useDefaultConnectionString: true);
+        builder.UseStoreProvider(Provider);
 
     /// <summary>Adds one PostgreSQL store set up in code, named <paramref name="name"/> (the name the
-    /// dashboard's source picker shows and <c>Stores</c> settings refer to).</summary>
+    /// dashboard shows, and that <c>Exporter:Databases</c> and <c>Collector:Databases</c> refer to).</summary>
     /// <param name="builder">What <c>AddPowerTraces(...)</c> returned.</param>
     /// <param name="name">The store's name, unique among the app's stores.</param>
     /// <param name="connectionString">The database's connection string.</param>

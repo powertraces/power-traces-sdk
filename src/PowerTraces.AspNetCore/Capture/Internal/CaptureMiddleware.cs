@@ -37,6 +37,7 @@ internal sealed class CaptureMiddleware(RequestDelegate next, CaptureState state
         }
 
         var path = context.Request.Path.Value ?? "/";
+        state.Load(services);
         var own = state.IsOwnPath(services, path);
         var body = state.Body is { Incoming: true } b && !own && !CaptureState.Matches(b.ExcludePaths, path) ? b : null;
         var headers = state.Headers is { Incoming: true } h && !own && !CaptureState.Matches(h.ExcludePaths, path) ? h : null;

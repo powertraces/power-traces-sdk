@@ -62,12 +62,10 @@ internal sealed class CollectorHandler
         _keyHashes = new HashSet<string>(options.ApiKeys.Select(k => Convert.ToBase64String(Hash(k))), StringComparer.Ordinal);
         _accounts = new Lazy<PowerTracesAccounts?>(() =>
         {
-            var registered = PowerTracesDashboardSources.GetSources(services)
-                .Select(s => (s.Name, Store: services.GetKeyedService<IDashboardStore>(PowerTracesDashboardSources.StoreKey(s.Name))))
-                .Where(s => s.Store is not null)
-                .Select(s => (s.Name, s.Store!));
-            var accounts = PowerTracesAccounts.Pick(registered, options.ApiKeyStore, out var problem, out _);
-            if (problem is not null && !string.IsNullOrWhiteSpace(options.ApiKeyStore))
+            var registered = (PowerTracesDashboardSources.Catalog(services)?.Entries ?? []).Select(e => (e.Name, e.Store));
+            var mainDatabase = services.GetService<PowerTracesOptions>()?.MainDatabase;
+            var accounts = PowerTracesAccounts.Pick(registered, mainDatabase, out var problem, out _);
+            if (problem is not null && !string.IsNullOrWhiteSpace(mainDatabase))
             {
                 PowerTracesProblems.For(services).Report("Collector", PowerTracesProblemSeverity.Warning,
                     problem + $" Only the {nameof(PowerTracesCollectorOptions.ApiKeys)} from the settings are accepted.");

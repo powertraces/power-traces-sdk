@@ -6,22 +6,82 @@ namespace PowerTraces.Capture;
 
 /// <summary>What <c>AddBodyCapture</c>, <c>AddHeaderCapture</c> and <c>AddUserCapture</c> set up,
 /// shared by the request middleware and the HttpClient handler. One per service collection; calling
-/// an <c>AddXxxCapture</c> again replaces that part's settings.</summary>
+/// an <c>AddXxxCapture</c> again replaces that part's settings. The settings are worked out from
+/// configuration and code once services are built (<see cref="Load"/>).</summary>
 internal sealed class CaptureState
 {
     public const string ActivitySourceName = "PowerTraces.Http";
 
     public static readonly ActivitySource Source = new(ActivitySourceName);
 
+    private readonly object _gate = new();
     private Regex[]? _ownPaths;
+    private volatile bool _loaded;
 
-    public BodySettings? Body { get; set; }
+    /// <summary>Where the settings are read from.</summary>
+    public PowerTracesBuilder? Builder { get; set; }
 
-    public HeaderSettings? Headers { get; set; }
+    /// <summary>A <c>AddBodyCapture</c> call: its <c>configure</c>, run after configuration.</summary>
+    public Setup<PowerTracesBodyCaptureOptions>? BodySetup { get; set; }
+
+    public Setup<PowerTracesHeaderCaptureOptions>? HeaderSetup { get; set; }
+
+    /// <summary>The default resolver's settings, when <c>AddUserCapture(o =&gt; ...)</c> was the
+    /// last user call.</summary>
+    public Setup<PowerTracesUserCaptureOptions>? UserSetup { get; set; }
+
+    public BodySettings? Body { get; private set; }
+
+    public HeaderSettings? Headers { get; private set; }
 
     /// <summary>The claims to record for a request: the default resolver (every claim but the
     /// hidden ones) or the app's own.</summary>
     public Func<Microsoft.AspNetCore.Http.HttpContext, ValueTask<IEnumerable<System.Security.Claims.Claim>?>>? User { get; set; }
+
+    /// <summary>Works the settings out, once: each part's configuration section, then
+    /// <c>services.Configure</c>, then its <c>configure</c>. Every user of this state calls it
+    /// before reading.</summary>
+    public CaptureState Load(IServiceProvider services)
+    {
+        if (_loaded)
+        {
+            return this;
+        }
+
+        lock (_gate)
+        {
+            if (_loaded)
+            {
+                return this;
+            }
+
+            var problems = PowerTracesProblems.For(services);
+            var builder = Builder!;
+            if (BodySetup is { } body)
+            {
+                Body = BodySettings.From(builder.GetOptions(services, "BodyCapture", body.Configure), problems);
+            }
+
+            if (HeaderSetup is { } headers)
+            {
+                Headers = HeaderSettings.From(builder.GetOptions(services, "HeaderCapture", headers.Configure), problems);
+            }
+
+            if (UserSetup is { } user)
+            {
+                var options = builder.GetOptions(services, "UserCapture", user.Configure);
+                var hidden = new HashSet<string>(options.HiddenClaims.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()), StringComparer.OrdinalIgnoreCase);
+                User = context => new ValueTask<IEnumerable<System.Security.Claims.Claim>?>(context.User.Claims.Where(c => !UserClaims.IsHidden(c, hidden)));
+            }
+
+            _loaded = true;
+        }
+
+        return this;
+    }
+
+    /// <summary>One <c>AddXxxCapture</c> call's <c>configure</c>.</summary>
+    public sealed record Setup<T>(Action<T>? Configure);
 
     public bool CapturesOutgoing => Body?.Outgoing == true || Headers?.Outgoing == true;
 

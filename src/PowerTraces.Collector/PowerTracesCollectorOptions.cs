@@ -1,22 +1,16 @@
 using System.Text.RegularExpressions;
-using PowerTraces.Dashboard;
 
 namespace PowerTraces.Collector;
 
-/// <summary>Settings for <c>AddPowerTracesCollector</c>: which stores received telemetry goes to,
-/// which protocols and signals are accepted, and who may send. Every setting can also come from
-/// the <c>PowerTraces:Collector</c> configuration section.</summary>
+/// <summary>Settings for <c>AddPowerTraces().AddCollector()</c>: which databases received telemetry
+/// goes to, which protocols and signals are accepted, and who may send. Every setting can also come
+/// from the <c>PowerTraces:Collector</c> configuration section.</summary>
 public sealed class PowerTracesCollectorOptions
 {
-    /// <summary>Only write to stores of these databases (e.g. <c>SqlServer</c>, <c>PostgreSql</c>).
-    /// Empty (the default): any registered store.</summary>
-    public IList<PowerTracesDatabaseProvider> SupportedProviders { get; } = [];
-
-    /// <summary>Only write to the stores with these names (<see cref="PowerTracesDashboardOptions.Name"/>,
-    /// case-insensitive). Empty (the default): every registered store that
-    /// <see cref="SupportedProviders"/> allows. A name that isn't registered stops the app at
-    /// startup.</summary>
-    public IList<string> Stores { get; } = [];
+    /// <summary>Only write to the databases with these names (the keys under
+    /// <c>PowerTraces:SqlServer</c>, ..., case-insensitive). Empty (the default): every database
+    /// added. A name that isn't one is reported.</summary>
+    public IList<string> Databases { get; } = [];
 
     /// <summary>Accept traces (default <see langword="true"/>).</summary>
     public bool AcceptTraces { get; set; } = true;
@@ -45,14 +39,9 @@ public sealed class PowerTracesCollectorOptions
     /// <summary>Keys that senders must present, as <c>x-api-key: &lt;key&gt;</c> or
     /// <c>Authorization: Bearer &lt;key&gt;</c> (set them on the sending side with
     /// <c>OTEL_EXPORTER_OTLP_HEADERS</c>). Admins can also add keys on the dashboard (kept in the
-    /// database, see <see cref="ApiKeyStore"/>): both kinds are accepted. With none of either, no
+    /// database named by <c>PowerTraces:MainDatabase</c>): both kinds are accepted. With none of either, no
     /// key is needed. Read keys from configuration or a secret store, never from source.</summary>
     public IList<string> ApiKeys { get; } = [];
-
-    /// <summary>The store (by name) whose Settings table holds the API keys admins add on the
-    /// dashboard. Leave unset for the first registered store, as the dashboard does; when the
-    /// dashboard's <c>AccountStore</c> is set, set the same name here.</summary>
-    public string? ApiKeyStore { get; set; }
 
     /// <summary>The only addresses allowed to send: single addresses or CIDR ranges
     /// (<c>"10.0.0.0/8"</c>). Empty (the default): any address. Behind a proxy, the app must apply

@@ -9,89 +9,55 @@ namespace PowerTraces.Dashboard;
 /// received telemetry to. Registered by <see cref="PowerTracesDashboardSources.AddPowerTracesDashboardStore"/>.</summary>
 public sealed record PowerTracesDashboardSource(string Name, PowerTracesDatabaseProvider Provider);
 
-/// <summary>Registers dashboard stores so a dashboard mount can find them all by itself. Each
-/// provider package's <c>AddPowerTracesXxxDashboard(...)</c> calls this; a custom
-/// <see cref="IDashboardStore"/> can call it too, to show up in the same picker.</summary>
+/// <summary>The app's databases, for the dashboard, the collector and the exporter: listed, and
+/// their stores and writers looked up by name. Databases come from configuration
+/// (<c>PowerTraces:SqlServer</c>, ...) and from code, and are found the first time something
+/// asks.</summary>
 public static class PowerTracesDashboardSources
 {
-    /// <summary>Registers <paramref name="create"/>'s store under <see cref="PowerTracesDashboardOptions.Name"/>
-    /// (default: the database's name) for <c>MapPowerTracesDashboard</c> to discover, and also
-    /// under <paramref name="provider"/> for mounts that still name a provider. With
-    /// <paramref name="createWriter"/>, the same database can also be written to under that name,
-    /// which is how <c>MapPowerTracesCollector</c> stores the telemetry it receives.</summary>
+    /// <summary>Registers a store set up in code, for the older <c>AddPowerTracesXxxDashboard(...)</c>
+    /// methods and a custom <see cref="IDashboardStore"/>: it's listed with the others, under
+    /// <see cref="PowerTracesDashboardOptions.Name"/> (default: the database's name). With
+    /// <paramref name="createWriter"/>, the collector and the exporter can write to it too. A
+    /// setting that's wrong leaves it out and is reported, when the databases are first listed.</summary>
     public static IServiceCollection AddPowerTracesDashboardStore(
         this IServiceCollection services, PowerTracesDatabaseProvider provider, PowerTracesDashboardOptions options,
         Func<PowerTracesDashboardOptions, IDashboardStore> create,
         Func<PowerTracesExporterOptions, IStorageWriter>? createWriter = null,
         Func<string, bool>? parsesConnectionString = null)
     {
-        var problems = PowerTracesProblems.For(services);
+        PowerTracesSettings.GetOrAdd(services, configuration: null, PowerTracesConfiguration.DefaultSectionName);
         var name = string.IsNullOrWhiteSpace(options.Name) ? DefaultName(provider) : options.Name!.Trim();
-        if (!string.IsNullOrWhiteSpace(options.ConnectionString))
+        var kind = new PowerTracesStoreProvider(provider, create,
+            createWriter ?? (_ => throw new InvalidOperationException($"Store \"{name}\" was registered without a writer.")),
+            ParsesConnectionString: parsesConnectionString);
+        services.AddSingleton(new PowerTracesCodeStore(name, kind, options.ConnectionString, Configure: null, Finished: options)
         {
-            var badShape = PowerTracesConnectionStrings.Check(provider, options.ConnectionString)
-                ?? (parsesConnectionString is not null && !parsesConnectionString(options.ConnectionString) ? PowerTracesConnectionStrings.DriverRejected(provider) : null);
-            if (badShape is not null)
-            {
-                problems.Report("Stores", PowerTracesProblemSeverity.Error, $"Store \"{name}\" is left out: {badShape}");
-                return services;
-            }
-        }
-
-        try
-        {
-            options.Validate();
-        }
-        catch (InvalidOperationException ex)
-        {
-            problems.Report("Stores", PowerTracesProblemSeverity.Error, $"Store \"{name}\" is left out: {ex.Message}");
-            return services;
-        }
-
-        var taken = services.Select(d => d.ImplementationInstance).OfType<PowerTracesDashboardSource>()
-            .FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
-        if (taken is not null)
-        {
-            problems.Report("Stores", PowerTracesProblemSeverity.Error,
-                $"Two stores are named \"{name}\"; only the first ({taken.Provider}) is used. Give each its own name " +
-                "(PowerTraces:Stores:<name>, .AddSqlServer(\"<name>\", connectionString), or PowerTracesDashboardOptions.Name).");
-            return services;
-        }
-
-        var key = StoreKey(name);
-
-        services.AddKeyedSingleton<IDashboardStore>(key, (_, _) => create(options));
-        // The same instance, for MapPowerTracesDashboard(prefix, provider). With two stores of one
-        // provider the later one wins this key, as before; the picker shows both.
-        services.AddKeyedSingleton<IDashboardStore>(provider, (sp, _) => sp.GetRequiredKeyedService<IDashboardStore>(key));
-        services.AddSingleton(new PowerTracesDashboardSource(name, provider));
-        services.AddSingleton(new PowerTracesStoreRegistration(name, provider, options, createWriter));
-
-        if (createWriter is not null)
-        {
-            services.AddKeyedSingleton<IStorageWriter>(key, (_, _) => createWriter(new PowerTracesExporterOptions
-            {
-                ConnectionString = options.ConnectionString,
-                Schema = options.Schema,
-            }));
-        }
-
+            CanWrite = createWriter is not null,
+        });
         return services;
     }
 
-    /// <summary>Every registered store, in registration order — what the dashboard, the collector
-    /// and <c>AddPowerTraces().AddExporter()</c> work with. A store listed under
-    /// <c>PowerTraces:Stores</c> whose database wasn't added to <c>AddPowerTraces(...)</c> (e.g.
-    /// <c>.AddPostgreSql()</c>) is reported (see <see cref="PowerTracesProblems"/>), so it isn't
-    /// silently missing.</summary>
-    public static IReadOnlyList<PowerTracesDashboardSource> GetSources(IServiceProvider services)
-    {
-        services.GetService<PowerTracesBuilderState>()?.ReportStoresLeftOver();
-        return services.GetServices<PowerTracesDashboardSource>().ToList();
-    }
+    /// <summary>Every database that can be used, in order: those from configuration, by name,
+    /// then those added in code, as added.</summary>
+    public static IReadOnlyList<PowerTracesDashboardSource> GetSources(IServiceProvider services) =>
+        Catalog(services)?.Entries.Select(e => e.Source).ToList() ?? [];
 
-    /// <summary>The DI key a store named <paramref name="name"/> is registered under.</summary>
-    public static string StoreKey(string name) => "PowerTraces.Dashboard.Source:" + name;
+    /// <summary>The store the dashboard reads for the database named <paramref name="name"/>;
+    /// <see langword="null"/> when there's none.</summary>
+    public static IDashboardStore? GetStore(IServiceProvider services, string name) => Catalog(services)?.Find(name)?.Store;
+
+    /// <summary>The store of the last database of <paramref name="provider"/>'s kind, for
+    /// <c>MapPowerTracesDashboard(prefix, provider)</c>.</summary>
+    public static IDashboardStore? GetStore(IServiceProvider services, PowerTracesDatabaseProvider provider) =>
+        Catalog(services)?.Entries.LastOrDefault(e => e.Provider.Provider == provider)?.Store;
+
+    /// <summary>The writer for the database named <paramref name="name"/>; <see langword="null"/>
+    /// when there's none, or it can't be written to.</summary>
+    public static IStorageWriter? GetWriter(IServiceProvider services, string name) =>
+        Catalog(services)?.Find(name) is { CanWrite: true } entry ? entry.Writer : null;
+
+    internal static PowerTracesStoreCatalog? Catalog(IServiceProvider services) => services.GetService<PowerTracesStoreCatalog>();
 
     /// <summary>"SQL Server", "PostgreSQL", "MongoDB", "MySQL", "SQLite" or "ClickHouse".</summary>
     public static string DefaultName(PowerTracesDatabaseProvider provider) => provider switch
@@ -105,8 +71,3 @@ public static class PowerTracesDashboardSources
         _ => provider.ToString(),
     };
 }
-
-/// <summary>What the exporter needs to write to a registered store with its own settings.</summary>
-internal sealed record PowerTracesStoreRegistration(
-    string Name, PowerTracesDatabaseProvider Provider, PowerTracesDashboardOptions Options,
-    Func<PowerTracesExporterOptions, IStorageWriter>? CreateWriter);

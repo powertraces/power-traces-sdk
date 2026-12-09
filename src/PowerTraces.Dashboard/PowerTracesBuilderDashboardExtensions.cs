@@ -9,24 +9,46 @@ namespace PowerTraces;
 
 public static class PowerTracesBuilderDashboardExtensions
 {
-    /// <summary>Adds the dashboard, over every store added to <c>AddPowerTraces(...)</c>, with
-    /// settings from the <c>Dashboard</c> section and then <paramref name="configure"/>.
-    /// <c>app.MapPowerTraces()</c> serves it.</summary>
+    /// <summary>Adds the dashboard, over every database added to <c>AddPowerTraces()</c>, with
+    /// settings from the <c>Dashboard</c> section (<c>Path</c>, <c>Title</c>, <c>Admins</c>,
+    /// <c>AllowedNetworks</c>, ... side by side), then
+    /// <c>services.Configure&lt;PowerTracesDashboardMountOptions&gt;</c>, then
+    /// <paramref name="configure"/>. <c>app.MapPowerTraces()</c> serves it.</summary>
+    /// <remarks>Calling it again replaces <paramref name="configure"/>. Settings are read when the
+    /// dashboard is mapped.</remarks>
     public static PowerTracesBuilder AddDashboard(this PowerTracesBuilder builder, Action<PowerTracesDashboardMountOptions>? configure = null)
     {
-        var options = new PowerTracesDashboardMountOptions();
-        builder.Section?.GetSection("Dashboard").Bind(options);
-        configure?.Invoke(options);
+        var firstCall = !builder.Services.Any(d => d.ServiceType == typeof(DashboardSetup));
+        builder.Services.AddSingleton(new DashboardSetup(configure));
+        if (!firstCall)
+        {
+            return builder;
+        }
 
-        builder.Services.RemoveAll<PowerTracesDashboardMountOptions>();
-        builder.Services.AddSingleton(options);
+        builder.Services.AddSingleton(sp =>
+        {
+            var section = builder.GetSection(sp)?.GetSection("Dashboard");
+            var code = sp.GetServices<DashboardSetup>().LastOrDefault()?.Configure;
+            return builder.GetOptions(sp, "Dashboard", code, before: o =>
+            {
+                // One flat section: the page's and the sign-in settings sit beside Path.
+                if (section is not null && section.Value is null)
+                {
+                    section.Bind(o.Ui);
+                    section.Bind(o.Security);
+                }
+            });
+        });
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IPowerTracesEndpointMapper, DashboardEndpointMapper>());
 
         // So .AddExporter() doesn't record the dashboard's own requests.
-        if (!string.IsNullOrWhiteSpace(options.Prefix.Trim('/')))
+        builder.Services.AddSingleton(sp =>
         {
-            builder.Services.AddSingleton(new PowerTracesOwnEndpoint(PowerTracesBuilderExporterExtensions.PrefixPattern(options.Prefix)));
-        }
+            var path = sp.GetRequiredService<PowerTracesDashboardMountOptions>().Path;
+            return new PowerTracesOwnEndpoint(string.IsNullOrWhiteSpace(path.Trim('/'))
+                ? PowerTracesOwnEndpoint.Nothing
+                : PowerTracesBuilderExporterExtensions.PrefixPattern(path));
+        });
 
         return builder;
     }
@@ -34,7 +56,10 @@ public static class PowerTracesBuilderDashboardExtensions
     /// <summary>Adds conventions to the dashboard's endpoints only, e.g.
     /// <c>.WithDashboard(e =&gt; e.RequireAuthorization("Admins"))</c>.</summary>
     public static PowerTracesEndpoints WithDashboard(this PowerTracesEndpoints endpoints, Action<IEndpointConventionBuilder> configure) =>
-        endpoints.With(DashboardEndpointMapper.PartName, "Add .AddDashboard() to services.AddPowerTraces(...).", configure);
+        endpoints.With(DashboardEndpointMapper.PartName, "Add .AddDashboard() to services.AddPowerTraces().", configure);
+
+    /// <summary>The last <c>AddDashboard</c> call's <c>configure</c>.</summary>
+    private sealed record DashboardSetup(Action<PowerTracesDashboardMountOptions>? Configure);
 
     private sealed class DashboardEndpointMapper : IPowerTracesEndpointMapper
     {

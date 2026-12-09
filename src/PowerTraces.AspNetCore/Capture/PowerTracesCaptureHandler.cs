@@ -31,7 +31,7 @@ public sealed class PowerTracesCaptureHandler : DelegatingHandler
     public PowerTracesCaptureHandler(IServiceProvider services)
     {
         _services = services;
-        _state = services.GetService<CaptureState>();
+        _state = services.GetService<CaptureState>()?.Load(services);
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -149,7 +149,7 @@ internal sealed class CaptureHandlerFilter : IHttpMessageHandlerBuilderFilter
             return;
         }
 
-        if (builder.Services.GetService<CaptureState>() is { CapturesOutgoing: true })
+        if (builder.Services.GetService<CaptureState>()?.Load(builder.Services) is { CapturesOutgoing: true })
         {
             builder.AdditionalHandlers.Insert(0, new PowerTracesCaptureHandler(builder.Services));
         }

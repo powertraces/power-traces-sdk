@@ -92,11 +92,10 @@ public static class PowerTracesConnectionStrings
         if (value.EndsWith(".db", StringComparison.OrdinalIgnoreCase) || value.EndsWith(".sqlite", StringComparison.OrdinalIgnoreCase) ||
             value.EndsWith(".sqlite3", StringComparison.OrdinalIgnoreCase) || value.Contains('/') || value.Contains('\\'))
         {
-            return "It looks like a file path: if this store is SQLite, set its Provider to Sqlite.";
+            return "It looks like a file path: a SQLite database belongs under PowerTraces:Sqlite, with .AddSqlite().";
         }
 
-        return "It looks like a name. If it's the name of an entry in ConnectionStrings, give the value itself — or, for a store under " +
-            "PowerTraces:Stores, leave its ConnectionString empty and name the store the same as the ConnectionStrings entry.";
+        return "It looks like a name. If it's the name of an entry in ConnectionStrings, give the value itself.";
     }
 
     private static string Name(PowerTracesDatabaseProvider? provider) => provider is { } p ? PowerTracesDashboardSources.DefaultName(p) : "database";

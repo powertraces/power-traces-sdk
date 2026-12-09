@@ -63,10 +63,10 @@ internal sealed class DashboardSecurity
         _apiPrefix = mountPrefix + "/api";
         _showBlockedPage = options.ShowBlockedAddressPage;
         _title = title;
-        _accountStoreName = string.IsNullOrWhiteSpace(options.AccountStore) ? null : options.AccountStore!.Trim();
+        _accountStoreName = string.IsNullOrWhiteSpace(options.MainDatabase) ? null : options.MainDatabase!.Trim();
 
         _passwordHashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var (username, password) in options.Users)
+        foreach (var (username, password) in options.Admins)
         {
             if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
             {
@@ -119,7 +119,7 @@ internal sealed class DashboardSecurity
     public bool LoginEnabled => _tokens is not null;
 
     /// <summary>Picks the store that keeps the users and API keys admins manage (see
-    /// <see cref="PowerTracesDashboardSecurityOptions.AccountStore"/>). Only with a login: without
+    /// <see cref="PowerTracesOptions.MainDatabase"/>). Only with a login: without
     /// an admin account there's no one to manage them.</summary>
     public void UseAccounts(IEnumerable<(string Name, IDashboardStore Store)> stores, PowerTracesProblems problems)
     {
@@ -142,9 +142,9 @@ internal sealed class DashboardSecurity
             // With several stores, which one keeps the accounts should be a choice, not an accident
             // of registration order: moving a store up the list would otherwise lose every user.
             problems.Report("Dashboard", PowerTracesProblemSeverity.Warning,
-                $"There are {_storeCount} stores, and no {nameof(PowerTracesDashboardSecurityOptions.AccountStore)} says which keeps the dashboard's users and API keys, " +
-                $"so the first, \"{_accountStore}\", does. Set PowerTraces:Dashboard:Security:AccountStore (and the collector's ApiKeyStore, " +
-                "if it runs in another app) to the store they should be kept in.");
+                $"There are {_storeCount} databases, and no MainDatabase says which keeps the dashboard's users and API keys, " +
+                $"so the first, \"{_accountStore}\", does. Set PowerTraces:MainDatabase (in the collector's app too, " +
+                "if it runs in another one) to the database they should be kept in.");
         }
     }
 

@@ -20,6 +20,12 @@ internal static class SourceSnapshotRecorder
 
     public static bool IsEnabled => _listener is not null;
 
+    /// <summary>Lines of source around each line that ran.</summary>
+    public static int Lines => _settings.Lines;
+
+    /// <summary>How many of the app's own frames get a snapshot.</summary>
+    public static int Frames => _settings.Frames;
+
     public static void Enable(int lines, int frames)
     {
         _settings = new Settings(

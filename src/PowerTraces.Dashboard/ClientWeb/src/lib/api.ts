@@ -65,7 +65,7 @@ export interface Session {
   accountsProblem: string | null
   /** For admins: the store whose database keeps the users and API keys. */
   accountStore: string | null
-  /** The app's settings name that store (Security:AccountStore), rather than it being the first. */
+  /** The app's settings name that store (PowerTraces:MainDatabase), rather than it being the first. */
   accountStoreChosen: boolean
   /** For admins: how many stores the dashboard has. */
   storeCount: number

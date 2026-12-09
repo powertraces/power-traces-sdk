@@ -51,8 +51,8 @@ function AccountStoreHint({ what }: { what: string }) {
         {unchosen ? (
           <>
             {" "}
-            only because it's the first of {session?.storeCount}. Choose where they're kept with <code className="font-mono">PowerTraces:Dashboard:Security:AccountStore</code> (and the
-            collector's <code className="font-mono">ApiKeyStore</code> if it runs in another app); moving them to another store later starts from an empty list.
+            only because it's the first of {session?.storeCount}. Choose where they're kept with <code className="font-mono">PowerTraces:MainDatabase</code> (in the
+            collector's app too, if it runs in another one); moving them to another store later starts from an empty list.
           </>
         ) : (
           <>{(session?.storeCount ?? 0) > 1 ? ", whichever source is picked in the sidebar." : "."}</>

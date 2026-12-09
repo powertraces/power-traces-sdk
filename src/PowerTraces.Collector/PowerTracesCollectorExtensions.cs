@@ -1,6 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.Extensions.Configuration;
+using Grpc.AspNetCore.Server;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PowerTraces.Collector.Internal;
@@ -10,45 +10,49 @@ namespace PowerTraces.Collector;
 public static class PowerTracesCollectorExtensions
 {
     /// <summary>Adds an OTLP receiver that writes the traces and logs other apps send to the
-    /// stores registered with the provider packages (<c>AddPowerTracesXxxDashboard</c>), the same
-    /// ones the dashboard shows. Then call <see cref="MapPowerTracesCollector"/>.</summary>
+    /// databases added to <c>AddPowerTraces()</c> (or with a provider package's
+    /// <c>AddPowerTracesXxxDashboard</c>), the same ones the dashboard shows. Settings come from the
+    /// <c>PowerTraces:Collector</c> section, then
+    /// <c>services.Configure&lt;PowerTracesCollectorOptions&gt;</c>, then
+    /// <paramref name="configure"/>, read when the collector is first used. Then call
+    /// <see cref="MapPowerTracesCollector"/>; <c>AddPowerTraces().AddCollector()</c> does both.</summary>
+    /// <remarks>Adding it again replaces <paramref name="configure"/> rather than registering a
+    /// second collector.</remarks>
     public static IServiceCollection AddPowerTracesCollector(this IServiceCollection services, Action<PowerTracesCollectorOptions>? configure = null)
     {
-        var options = new PowerTracesCollectorOptions();
-        configure?.Invoke(options);
-        options.Check(PowerTracesProblems.For(services));
+        var firstCall = !services.Any(d => d.ServiceType == typeof(CollectorSetup));
+        services.AddSingleton(new CollectorSetup(configure));
+        if (!firstCall)
+        {
+            return services;
+        }
 
-        // Adding it again replaces the settings rather than registering a second collector.
-        services.RemoveAll<PowerTracesCollectorOptions>();
-        services.AddSingleton(options);
+        var settings = PowerTracesSettings.GetOrAdd(services, configuration: null, PowerTracesConfiguration.DefaultSectionName);
+        services.AddSingleton(sp =>
+        {
+            var code = sp.GetServices<CollectorSetup>().LastOrDefault()?.Configure;
+            var options = PowerTracesSettings.Build(sp, settings.GetSection(sp)?.GetSection("Collector"), Microsoft.Extensions.Options.Options.DefaultName, code);
+            options.Check(PowerTracesProblems.For(sp));
+            return options;
+        });
         services.TryAddSingleton<CollectorStores>();
         services.TryAddSingleton<CollectorHandler>();
 
         // Per-service limits, so the host's own gRPC services keep theirs.
-        services.AddGrpc()
-            .AddServiceOptions<OtlpTraceGrpcService>(o => o.MaxReceiveMessageSize = options.MaxRequestBytes)
-            .AddServiceOptions<OtlpLogsGrpcService>(o => o.MaxReceiveMessageSize = options.MaxRequestBytes);
+        services.AddGrpc();
+        services.AddOptions<GrpcServiceOptions<OtlpTraceGrpcService>>()
+            .Configure<PowerTracesCollectorOptions>((o, collector) => o.MaxReceiveMessageSize = collector.MaxRequestBytes);
+        services.AddOptions<GrpcServiceOptions<OtlpLogsGrpcService>>()
+            .Configure<PowerTracesCollectorOptions>((o, collector) => o.MaxReceiveMessageSize = collector.MaxRequestBytes);
 
         return services;
     }
 
-    /// <summary>Same as <see cref="AddPowerTracesCollector(IServiceCollection, Action{PowerTracesCollectorOptions}?)"/>,
-    /// with the settings read from <c>{sectionName}:Collector</c> (default
-    /// <c>PowerTraces:Collector</c>). <paramref name="configure"/> runs afterwards, for anything
-    /// set in code such as <see cref="PowerTracesCollectorOptions.OnWriteError"/>.</summary>
-    public static IServiceCollection AddPowerTracesCollector(
-        this IServiceCollection services, IConfiguration configuration,
-        string sectionName = PowerTracesConfiguration.DefaultSectionName,
-        Action<PowerTracesCollectorOptions>? configure = null) =>
-        services.AddPowerTracesCollector(o =>
-        {
-            configuration.GetSection(sectionName).GetSection("Collector").Bind(o);
-            configure?.Invoke(o);
-        });
+    /// <summary>The last <c>AddPowerTracesCollector</c>/<c>AddCollector</c> call's <c>configure</c>.</summary>
+    private sealed record CollectorSetup(Action<PowerTracesCollectorOptions>? Configure);
 
     /// <summary>Serves OTLP: the gRPC <c>TraceService</c>/<c>LogsService</c>, and
-    /// <c>POST {HttpPrefix}/v1/traces</c> and <c>/v1/logs</c> over HTTP. Stops the app at startup
-    /// if there's no store to write to. The returned builder applies to every collector endpoint,
+    /// <c>POST {HttpPrefix}/v1/traces</c> and <c>/v1/logs</c> over HTTP. The returned builder applies to every collector endpoint,
     /// e.g. <c>.RequireHost("*:4317", "*:4318")</c> to serve them only on OTLP's usual ports.</summary>
     /// <remarks>Mapping it again (also through <c>app.MapPowerTraces()</c>) returns the first
     /// mapping instead of adding the same routes twice. Setup problems never stop the app: they're
@@ -64,7 +68,7 @@ public static class PowerTracesCollectorExtensions
         {
             PowerTracesProblems.For(endpoints.ServiceProvider).Report("Collector", PowerTracesProblemSeverity.Error,
                 $"{nameof(MapPowerTracesCollector)}() was called, but the collector wasn't added, so nothing is served. " +
-                "Add .AddCollector() to services.AddPowerTraces(...).");
+                "Add .AddCollector() to services.AddPowerTraces().");
             return new CompositeConventionBuilder([]);
         }
 

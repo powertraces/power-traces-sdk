@@ -1,117 +1,126 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using PowerTraces.Dashboard;
 using PowerTraces.Dashboard.Query;
 using PowerTraces.Storage;
 
 namespace PowerTraces;
 
-/// <summary>What <c>services.AddPowerTraces(...)</c> returns: the place every PowerTraces part is
+/// <summary>What <c>services.AddPowerTraces()</c> returns: the place every PowerTraces part is
 /// added from. Each package adds its own methods to it — the database packages
 /// <c>.AddSqlServer()</c>, <c>.AddPostgreSql()</c>, ...; this one <c>.AddExporter()</c>;
 /// PowerTraces.Dashboard <c>.AddDashboard()</c>; PowerTraces.Collector <c>.AddCollector()</c> —
 /// so only the parts you installed show up.</summary>
+/// <remarks>Settings are read when a part is first used, not while services are registered: from
+/// the configuration given to <c>AddPowerTraces(configuration)</c>, or else from the app's own
+/// <c>IConfiguration</c> in DI. Each part's settings class can also be changed with
+/// <c>services.Configure&lt;T&gt;(...)</c>, and the callback of its <c>.AddXxx(o =&gt; ...)</c>
+/// runs last.</remarks>
 public sealed class PowerTracesBuilder
 {
     internal PowerTracesBuilder(IServiceCollection services, IConfiguration? configuration, string sectionName)
     {
         Services = services;
-        Configuration = configuration;
         SectionName = sectionName;
-        Section = configuration?.GetSection(sectionName);
         Problems = PowerTracesProblems.For(services);
-        State = PowerTracesBuilderState.GetOrAdd(services, Problems);
-        State.ReadConfiguredStores(Section);
+        Settings = PowerTracesSettings.GetOrAdd(services, configuration, sectionName);
     }
 
     public IServiceCollection Services { get; }
 
-    /// <summary>The configuration passed to <c>AddPowerTraces</c>, if any.</summary>
-    public IConfiguration? Configuration { get; }
-
     /// <summary>The section PowerTraces' settings are read from (default <c>"PowerTraces"</c>).</summary>
     public string SectionName { get; }
-
-    /// <summary>That section, or <see langword="null"/> without configuration. Each part reads its
-    /// own child: <c>Stores</c>, <c>Exporter</c>, <c>Dashboard</c>, <c>Collector</c>.</summary>
-    public IConfigurationSection? Section { get; }
 
     /// <summary>Where setup problems are reported instead of stopping the app (see
     /// <see cref="PowerTracesProblems"/>).</summary>
     public PowerTracesProblems Problems { get; }
 
-    internal PowerTracesBuilderState State { get; }
+    internal PowerTracesSettings Settings { get; }
 
-    /// <summary>Makes <paramref name="provider"/>'s kind of database usable: registers every store
-    /// of that kind listed under <c>Stores</c> in configuration. With
-    /// <paramref name="useDefaultConnectionString"/> and no <c>Stores</c> section, it registers one
-    /// store from <c>ConnectionString</c> (or <c>ConnectionStrings:PowerTraces</c>), for the common
-    /// one-database setup. Database packages call this from their <c>AddXxx()</c>; a custom store
-    /// can too.</summary>
-    public PowerTracesBuilder UseStoreProvider(PowerTracesStoreProvider provider, bool useDefaultConnectionString = false)
+    /// <summary>The <see cref="SectionName"/> section, once services are built: from the
+    /// configuration passed to <c>AddPowerTraces</c>, else from the app's <c>IConfiguration</c>;
+    /// <see langword="null"/> when there's neither. For a custom part's settings.</summary>
+    public IConfigurationSection? GetSection(IServiceProvider services) => Settings.GetSection(services);
+
+    /// <summary>A part's settings, read the way every PowerTraces part reads its own: the
+    /// <c>{SectionName}:{key}</c> section, then <c>services.Configure&lt;T&gt;</c>, then
+    /// <paramref name="configure"/>. <paramref name="before"/> runs first, for defaults or a
+    /// section bound some other way. For a custom part, called once services are built.</summary>
+    public T GetOptions<T>(IServiceProvider services, string key, Action<T>? configure = null, Action<T>? before = null)
+        where T : class, new() =>
+        PowerTracesSettings.Build(services, GetSection(services)?.GetSection(key), Microsoft.Extensions.Options.Options.DefaultName, configure, before);
+
+    /// <summary>Sets the shared settings (<see cref="PowerTracesOptions"/>) in code, after the
+    /// configuration's.</summary>
+    public PowerTracesBuilder Configure(Action<PowerTracesOptions> configure)
     {
-        State.UseProvider(this, provider, useDefaultConnectionString);
+        Services.Configure(configure);
         return this;
     }
 
-    /// <summary>Registers one store of <paramref name="provider"/>'s kind under
+    /// <summary>Makes <paramref name="provider"/>'s kind of database usable: every database listed
+    /// under <c>PowerTraces:&lt;kind&gt;</c> (e.g. <c>PowerTraces:SqlServer</c>) is added, by the
+    /// name it's listed under. Without that section, and when it's the only kind added,
+    /// <c>ConnectionStrings:PowerTraces</c> is used. Database packages call this from their
+    /// <c>AddXxx()</c>; a custom store can too.</summary>
+    public PowerTracesBuilder UseStoreProvider(PowerTracesStoreProvider provider)
+    {
+        Settings.Claim(provider);
+        return this;
+    }
+
+    /// <summary>Adds one database of <paramref name="provider"/>'s kind under
     /// <paramref name="name"/>, set up in code.</summary>
     public PowerTracesBuilder AddStore(PowerTracesStoreProvider provider, string name, string connectionString, Action<PowerTracesDashboardOptions>? configure = null)
     {
-        State.UseProvider(this, provider, useDefaultConnectionString: false);
-        var options = new PowerTracesDashboardOptions { Name = name, ConnectionString = connectionString };
-        if (Section?["Schema"] is { Length: > 0 } schema)
-        {
-            options.Schema = schema;
-        }
-
-        configure?.Invoke(options);
-        RegisterStore(provider, options);
+        Services.AddSingleton(new PowerTracesCodeStore(name, provider, connectionString, configure));
         return this;
-    }
-
-    internal void RegisterStore(PowerTracesStoreProvider provider, PowerTracesDashboardOptions options)
-    {
-        if (provider.NormalizeConnectionString is { } normalize)
-        {
-            options.ConnectionString = normalize(options.ConnectionString);
-        }
-
-        Services.AddPowerTracesDashboardStore(provider.Provider, options, provider.CreateStore, provider.CreateWriter, provider.ParsesConnectionString);
     }
 }
 
 /// <summary>How a database package builds stores of its kind: what each <c>.AddXxx()</c> on
 /// <see cref="PowerTracesBuilder"/> hands to <see cref="PowerTracesBuilder.UseStoreProvider"/>.</summary>
-/// <param name="Provider">The kind of database.</param>
+/// <param name="Provider">The kind of database. Its name is also the configuration section its
+/// databases are listed in (<c>PowerTraces:SqlServer</c>, <c>PowerTraces:ClickHouse</c>, ...).</param>
 /// <param name="CreateStore">Builds the store the dashboard reads.</param>
 /// <param name="CreateWriter">Builds the writer the exporter and the collector write with.</param>
 /// <param name="NormalizeConnectionString">Turns a configured value into a connection string
 /// (SQLite takes a plain file path).</param>
-/// <param name="DefaultConnectionString">Used by the parameterless <c>.AddXxx()</c> when nothing is
-/// configured (SQLite: a local file); <see langword="null"/> means a connection string is required.</param>
+/// <param name="DefaultConnectionString">Used when nothing is configured (SQLite: a local file);
+/// <see langword="null"/> means a connection string is required.</param>
 /// <param name="ParsesConnectionString">Whether the database's own driver can read a connection
-/// string, checked at startup so a bad one is reported clearly instead of failing at the first
-/// query.</param>
+/// string, checked so a bad one is reported clearly instead of failing at the first query.</param>
 public sealed record PowerTracesStoreProvider(
     PowerTracesDatabaseProvider Provider,
     Func<PowerTracesDashboardOptions, IDashboardStore> CreateStore,
     Func<PowerTracesExporterOptions, IStorageWriter> CreateWriter,
     Func<string, string>? NormalizeConnectionString = null,
     string? DefaultConnectionString = null,
-    Func<string, bool>? ParsesConnectionString = null);
+    Func<string, bool>? ParsesConnectionString = null)
+{
+    /// <summary>The configuration section this kind's databases are listed in, under
+    /// <c>PowerTraces</c>.</summary>
+    public string SectionName => Provider.ToString();
+}
 
 /// <summary>A request path an app serves for PowerTraces itself (the dashboard, the collector),
 /// as a regular expression. <c>.AddExporter()</c> leaves requests matching it out of the app's own
 /// telemetry, so browsing the dashboard or receiving OTLP doesn't fill the trace list.</summary>
-public sealed record PowerTracesOwnEndpoint(string PathPattern);
+public sealed record PowerTracesOwnEndpoint(string PathPattern)
+{
+    /// <summary>Matches no path: for a part served at the site root, which can't be told apart
+    /// from the app's own requests by path.</summary>
+    public const string Nothing = "(?!)";
+}
 
 public static class PowerTracesServiceCollectionExtensions
 {
     /// <summary>Starts setting up PowerTraces. Add the parts you use to what this returns:</summary>
     /// <example><code>
-    /// builder.Services.AddPowerTraces(builder.Configuration)
-    ///     .AddSqlServer()        // PowerTraces.MSSQL: the stores (from PowerTraces:Stores)
+    /// builder.Services.AddPowerTraces()
+    ///     .AddSqlServer()        // PowerTraces.MSSQL: the databases under PowerTraces:SqlServer
     ///     .AddExporter()         // this app's own traces and logs
     ///     .AddDashboard()        // PowerTraces.Dashboard
     ///     .AddCollector();       // PowerTraces.Collector
@@ -119,8 +128,8 @@ public static class PowerTracesServiceCollectionExtensions
     /// app.MapPowerTraces();
     /// </code></example>
     /// <param name="services">The app's services.</param>
-    /// <param name="configuration">Where settings are read from (usually <c>builder.Configuration</c>);
-    /// <see langword="null"/> to set everything in code.</param>
+    /// <param name="configuration">Where settings are read from. Leave it out to use the app's own
+    /// <c>IConfiguration</c> (appsettings.json, environment variables, user secrets, ...).</param>
     /// <param name="sectionName">The section holding PowerTraces' settings.</param>
     public static PowerTracesBuilder AddPowerTraces(
         this IServiceCollection services, IConfiguration? configuration = null,
@@ -128,163 +137,99 @@ public static class PowerTracesServiceCollectionExtensions
         new(services, configuration, sectionName);
 }
 
-/// <summary>What the builder has seen so far, shared by every <c>AddPowerTraces</c> call on one
-/// service collection: the stores configured under <c>Stores</c>, and which have been registered.</summary>
-internal sealed class PowerTracesBuilderState(PowerTracesProblems problems)
+/// <summary>A database added in code (<c>.AddSqlServer("Main", connectionString)</c>, or a
+/// provider's <c>AddPowerTracesXxxDashboard(connectionString)</c>).</summary>
+/// <param name="Finished">Settings handed over complete by the older registration methods: the
+/// shared <c>Schema</c> and <c>services.Configure</c> don't apply to them.</param>
+internal sealed record PowerTracesCodeStore(
+    string Name, PowerTracesStoreProvider Provider, string ConnectionString,
+    Action<PowerTracesDashboardOptions>? Configure, PowerTracesDashboardOptions? Finished = null)
 {
-    private const string Part = "Stores";
-    private readonly List<ConfiguredStore> _configured = [];
-    private readonly HashSet<PowerTracesDatabaseProvider> _providers = [];
-    private PowerTracesDatabaseProvider? _defaultConnectionStringUsedBy;
-    private bool _readConfiguration;
+    /// <summary>False for an older registration without a writer: the dashboard can read it, but
+    /// the collector and the exporter can't write to it.</summary>
+    public bool CanWrite { get; init; } = true;
+}
 
-    /// <summary>The settings of <c>.AddExporter()</c>; the last call's win, so calling it again
-    /// never adds a second exporter.</summary>
-    public PowerTracesExporterOptions? ExporterTemplate { get; set; }
+/// <summary>Where PowerTraces' settings come from, and which kinds of database were added: one per
+/// service collection, shared by every <c>AddPowerTraces</c> call on it.</summary>
+internal sealed class PowerTracesSettings
+{
+    private readonly List<PowerTracesStoreProvider> _providers = [];
 
-    public static PowerTracesBuilderState GetOrAdd(IServiceCollection services, PowerTracesProblems problems)
+    private PowerTracesSettings(string sectionName) => SectionName = sectionName;
+
+    /// <summary>The configuration given to <c>AddPowerTraces</c>, if any.</summary>
+    public IConfiguration? Configuration { get; private set; }
+
+    public string SectionName { get; private set; }
+
+    /// <summary>The kinds of database added (<c>.AddSqlServer()</c>, ...), in the order added.</summary>
+    public IReadOnlyList<PowerTracesStoreProvider> Providers => _providers;
+
+    public static PowerTracesSettings GetOrAdd(IServiceCollection services, IConfiguration? configuration, string sectionName)
     {
-        if (services.FirstOrDefault(d => d.ServiceType == typeof(PowerTracesBuilderState))?.ImplementationInstance is PowerTracesBuilderState existing)
+        if (services.FirstOrDefault(d => d.ServiceType == typeof(PowerTracesSettings))?.ImplementationInstance is not PowerTracesSettings settings)
         {
-            return existing;
+            settings = new PowerTracesSettings(sectionName);
+            services.AddSingleton(settings);
+            services.TryAddSingleton<PowerTracesStoreCatalog>();
+            services.TryAddSingleton(sp => Build<PowerTracesOptions>(sp, settings.GetSection(sp), Options.DefaultName, code: null));
         }
 
-        var state = new PowerTracesBuilderState(problems);
-        services.AddSingleton(state);
-        return state;
+        // A later call with configuration (or another section) wins: an integration may call
+        // AddPowerTraces() first and the app again with its own settings.
+        if (configuration is not null)
+        {
+            settings.Configuration = configuration;
+            settings.SectionName = sectionName;
+        }
+
+        return settings;
     }
 
-    public void ReadConfiguredStores(IConfigurationSection? section)
+    public IConfiguration? ConfigurationFrom(IServiceProvider services) => Configuration ?? services.GetService<IConfiguration>();
+
+    public IConfigurationSection? GetSection(IServiceProvider services) => ConfigurationFrom(services)?.GetSection(SectionName);
+
+    public void Claim(PowerTracesStoreProvider provider)
     {
-        if (_readConfiguration || section is null)
+        if (!_providers.Any(p => p.Provider == provider.Provider))
         {
-            return;
-        }
-
-        _readConfiguration = true;
-        foreach (var store in section.GetSection("Stores").GetChildren())
-        {
-            var providerName = store["Provider"];
-            if (string.IsNullOrWhiteSpace(providerName) || !TryParseProvider(providerName!, out var provider))
-            {
-                problems.Report(Part, PowerTracesProblemSeverity.Error,
-                    $"Store \"{store.Key}\" is left out: its Provider must be one of {string.Join(", ", Enum.GetNames(typeof(PowerTracesDatabaseProvider)))} " +
-                    $"(found \"{providerName}\").");
-                continue;
-            }
-
-            _configured.Add(new ConfiguredStore(store.Key, provider, store));
-        }
-    }
-
-    public void UseProvider(PowerTracesBuilder builder, PowerTracesStoreProvider provider, bool useDefaultConnectionString)
-    {
-        _providers.Add(provider.Provider);
-        var section = builder.Section;
-
-        foreach (var store in _configured.Where(s => s.Provider == provider.Provider && !s.Registered))
-        {
-            store.Registered = true;
-            var options = new PowerTracesDashboardOptions { Name = store.Name };
-            if (section?["Schema"] is { Length: > 0 } schema)
-            {
-                options.Schema = schema;
-            }
-
-            store.Section.Bind(options);
-            options.Name = store.Name;
-            if (string.IsNullOrWhiteSpace(options.ConnectionString))
-            {
-                options.ConnectionString = builder.Configuration?.GetConnectionString(store.Name) ?? "";
-            }
-
-            if (string.IsNullOrWhiteSpace(options.ConnectionString))
-            {
-                problems.Report(Part, PowerTracesProblemSeverity.Error,
-                    $"Store \"{store.Name}\" is left out: it has no connection string. Set {builder.SectionName}:Stores:{store.Name}:ConnectionString " +
-                    $"or ConnectionStrings:{store.Name} (appsettings, user secrets or an environment variable).");
-                continue;
-            }
-
-            builder.RegisterStore(provider, options);
-        }
-
-        // The one-database shortcut: no Stores section, just a connection string.
-        if (useDefaultConnectionString && _configured.Count == 0 && section?.GetSection("Stores").Exists() != true)
-        {
-            var connectionString = FirstSet(section?["ConnectionString"], builder.Configuration?.GetConnectionString(section?.Key ?? PowerTracesConfiguration.DefaultSectionName))
-                ?? provider.DefaultConnectionString;
-            if (connectionString is null)
-            {
-                return;
-            }
-
-            if (_defaultConnectionStringUsedBy is { } other && other != provider.Provider)
-            {
-                problems.Report(Part, PowerTracesProblemSeverity.Error,
-                    $"Both {other} and {provider.Provider} were added without stores of their own, so {builder.SectionName}:ConnectionString is used for " +
-                    $"{other} only. With more than one database, list each store under {builder.SectionName}:Stores with its Provider, or add them in " +
-                    "code (e.g. .AddSqlServer(\"Main\", connectionString)).");
-                return;
-            }
-
-            if (_defaultConnectionStringUsedBy is null)
-            {
-                _defaultConnectionStringUsedBy = provider.Provider;
-                var options = new PowerTracesDashboardOptions { ConnectionString = connectionString };
-                if (section?["Schema"] is { Length: > 0 } schema)
-                {
-                    options.Schema = schema;
-                }
-
-                builder.RegisterStore(provider, options);
-            }
+            _providers.Add(provider);
         }
     }
 
-    /// <summary>Configured stores whose database was never added: reported, rather than a store
-    /// that quietly isn't there.</summary>
-    public void ReportStoresLeftOver()
+    /// <summary>A part's settings: <paramref name="before"/>, then <paramref name="section"/>,
+    /// then <c>services.Configure&lt;T&gt;</c> (by <paramref name="name"/>), then
+    /// <paramref name="code"/> — so code set close to the part wins over configuration.</summary>
+    public static T Build<T>(IServiceProvider services, IConfigurationSection? section, string name, Action<T>? code, Action<T>? before = null)
+        where T : class, new()
     {
-        foreach (var group in _configured.Where(s => !s.Registered).GroupBy(s => s.Provider))
+        var options = new T();
+        before?.Invoke(options);
+        if (section is not null && section.Value is null)
         {
-            problems.Report(Part, PowerTracesProblemSeverity.Error,
-                $"{string.Join(", ", group.Select(s => $"\"{s.Name}\""))} {(group.Count() == 1 ? "is" : "are")} left out: {(group.Count() == 1 ? "it uses" : "they use")} " +
-                $"{group.Key}, which wasn't added. Add .Add{group.Key}() to AddPowerTraces(...) (package {PackageName(group.Key)}).");
+            section.Bind(options);
         }
-    }
 
-    private static bool TryParseProvider(string value, out PowerTracesDatabaseProvider provider)
-    {
-        var normalized = value.Trim().ToLowerInvariant() switch
+        foreach (var setup in services.GetServices<IConfigureOptions<T>>())
         {
-            "mssql" or "sql server" => nameof(PowerTracesDatabaseProvider.SqlServer),
-            "postgres" or "postgresql" => nameof(PowerTracesDatabaseProvider.PostgreSql),
-            "mongo" => nameof(PowerTracesDatabaseProvider.MongoDb),
-            "mariadb" => nameof(PowerTracesDatabaseProvider.MySql),
-            var other => other,
-        };
-        return Enum.TryParse(normalized, ignoreCase: true, out provider) && Enum.IsDefined(typeof(PowerTracesDatabaseProvider), provider);
-    }
+            if (setup is IConfigureNamedOptions<T> named)
+            {
+                named.Configure(name, options);
+            }
+            else if (name == Options.DefaultName)
+            {
+                setup.Configure(options);
+            }
+        }
 
-    private static string PackageName(PowerTracesDatabaseProvider provider) => provider switch
-    {
-        PowerTracesDatabaseProvider.SqlServer => "PowerTraces.MSSQL",
-        PowerTracesDatabaseProvider.PostgreSql => "PowerTraces.PostgreSQL",
-        PowerTracesDatabaseProvider.MongoDb => "PowerTraces.MongoDb",
-        PowerTracesDatabaseProvider.MySql => "PowerTraces.MySQL",
-        PowerTracesDatabaseProvider.Sqlite => "PowerTraces.Sqlite",
-        PowerTracesDatabaseProvider.ClickHouse => "PowerTraces.ClickHouse",
-        _ => "its PowerTraces package",
-    };
+        foreach (var post in services.GetServices<IPostConfigureOptions<T>>())
+        {
+            post.PostConfigure(name, options);
+        }
 
-    private static string? FirstSet(params string?[] values) => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
-
-    private sealed class ConfiguredStore(string name, PowerTracesDatabaseProvider provider, IConfigurationSection section)
-    {
-        public string Name { get; } = name;
-        public PowerTracesDatabaseProvider Provider { get; } = provider;
-        public IConfigurationSection Section { get; } = section;
-        public bool Registered { get; set; }
+        code?.Invoke(options);
+        return options;
     }
 }

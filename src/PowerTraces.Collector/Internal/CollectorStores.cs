@@ -22,10 +22,9 @@ internal sealed class CollectorStore(string name, PowerTracesDatabaseProvider pr
     public RecentTraceIds TracesWithStoredChildren { get; } = new(RecentTraceCapacity);
 }
 
-/// <summary>Finds the stores the collector writes to — the ones registered with a provider
-/// package's <c>AddPowerTracesXxxDashboard</c>, narrowed by
-/// <see cref="PowerTracesCollectorOptions.SupportedProviders"/> and
-/// <see cref="PowerTracesCollectorOptions.Stores"/> — and writes to them.</summary>
+/// <summary>Finds the databases the collector writes to — every one added to
+/// <c>AddPowerTraces()</c>, narrowed by <see cref="PowerTracesCollectorOptions.Databases"/> — and
+/// writes to them.</summary>
 internal sealed class CollectorStores
 {
     private const string Part = "Collector";
@@ -263,23 +262,21 @@ internal sealed class CollectorStores
         var problems = PowerTracesProblems.For(services);
         var registered = PowerTracesDashboardSources.GetSources(services);
 
-        var unknown = options.Stores.Where(n => !registered.Any(s => string.Equals(s.Name, n, StringComparison.OrdinalIgnoreCase))).ToList();
+        var unknown = options.Databases.Where(n => !registered.Any(s => string.Equals(s.Name, n, StringComparison.OrdinalIgnoreCase))).ToList();
         if (unknown.Count > 0)
         {
             problems.Report(Part, PowerTracesProblemSeverity.Error,
-                $"{nameof(PowerTracesCollectorOptions.Stores)} names {string.Join(", ", unknown.Select(n => $"\"{n}\""))}, which isn't a registered store, so nothing " +
-                $"is written there. Registered stores: {(registered.Count == 0 ? "none" : string.Join(", ", registered.Select(s => $"\"{s.Name}\"")))}.");
+                $"Collector:{nameof(PowerTracesCollectorOptions.Databases)} names {string.Join(", ", unknown.Select(n => $"\"{n}\""))}, which isn't a database that was added, so nothing " +
+                $"is written there. Databases: {(registered.Count == 0 ? "none" : string.Join(", ", registered.Select(s => $"\"{s.Name}\"")))}.");
         }
 
         var stores = new List<CollectorStore>();
-        foreach (var source in registered
-            .Where(s => options.SupportedProviders.Count == 0 || options.SupportedProviders.Contains(s.Provider))
-            .Where(s => options.Stores.Count == 0 || options.Stores.Contains(s.Name, StringComparer.OrdinalIgnoreCase)))
+        foreach (var source in registered.Where(s => options.Databases.Count == 0 || options.Databases.Contains(s.Name, StringComparer.OrdinalIgnoreCase)))
         {
-            var writer = services.GetKeyedService<IStorageWriter>(PowerTracesDashboardSources.StoreKey(source.Name));
+            var writer = PowerTracesDashboardSources.GetWriter(services, source.Name);
             if (writer is null)
             {
-                problems.Report(Part, PowerTracesProblemSeverity.Error, $"Store \"{source.Name}\" can't be written to (it was registered without a writer), so it's skipped.");
+                problems.Report(Part, PowerTracesProblemSeverity.Error, $"Database \"{source.Name}\" can't be written to (it was registered without a writer), so it's skipped.");
                 continue;
             }
 
@@ -289,9 +286,9 @@ internal sealed class CollectorStores
         if (stores.Count == 0)
         {
             problems.Report(Part, PowerTracesProblemSeverity.Error,
-                "The collector has no store to write to, so it refuses telemetry (503) until one is set up. Add one to AddPowerTraces(...) " +
-                "(e.g. .AddSqlServer()), and check SupportedProviders and Stores. " +
-                $"Registered: {(registered.Count == 0 ? "none" : string.Join(", ", registered.Select(s => $"{s.Name} ({s.Provider})")))}.");
+                "The collector has no database to write to, so it refuses telemetry (503) until one is set up. Add one to AddPowerTraces() " +
+                "(e.g. .AddSqlServer() with PowerTraces:SqlServer set), and check Collector:Databases. " +
+                $"Databases: {(registered.Count == 0 ? "none" : string.Join(", ", registered.Select(s => $"{s.Name} ({s.Provider})")))}.");
         }
 
         return stores;
