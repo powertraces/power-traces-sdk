@@ -298,6 +298,12 @@ internal sealed class DashboardSecurity
         protectedApi.MapPut("/admin/api-keys/{id:guid}", (Guid id, ApiKeySettingsRequest request, HttpContext context) => AsAdminAsync(context, async accounts =>
             Results.Ok(await accounts.UpdateApiKeyAsync(id, request.Settings(), context.RequestAborted).ConfigureAwait(false))));
 
+        // Where apps should send to, for the "How to send" part of the API keys page.
+        protectedApi.MapGet("/admin/collector", (Func<HttpContext, Task<IResult>>)(context => AsAdminAsync(context, _ =>
+            Task.FromResult(context.RequestServices.GetService<IPowerTracesCollectorCheck>() is { } check
+                ? Results.Ok(new CollectorResponse(store, check.GetEndpoints(context.Request.Scheme, context.Request.Host.Value ?? "localhost")))
+                : Results.Json(new ErrorResponse("This app has no collector: add .AddCollector() to services.AddPowerTraces().", null), statusCode: StatusCodes.Status404NotFound)))));
+
         // Sends a test span or log to this app's own collector, as another app would, to this store.
         protectedApi.MapPost("/admin/collector/test", (CollectorTestRequest request, HttpContext context) => AsAdminAsync(context, async _ =>
         {
@@ -715,6 +721,8 @@ internal sealed class DashboardSecurity
     private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt, bool IsAdmin, bool CanChangePassword, bool CanManageAccounts, bool CanTestCollector);
 
     internal sealed record CollectorTestRequest(string? ApiKey, string? Signal);
+
+    private sealed record CollectorResponse(string Database, PowerTracesCollectorEndpoints Endpoints);
 
     internal sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
 

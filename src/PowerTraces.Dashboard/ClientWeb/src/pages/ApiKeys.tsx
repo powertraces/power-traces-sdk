@@ -1,12 +1,13 @@
 import { useState } from "react"
 import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CircleCheck, CircleX, FlaskConical, Gauge, Globe, KeyRound, Pencil, Plus, Server, Trash2, TriangleAlert } from "lucide-react"
+import { CircleCheck, CircleX, FlaskConical, Gauge, Send, Globe, KeyRound, Pencil, Plus, Server, Trash2, TriangleAlert } from "lucide-react"
 import {
   createApiKey,
   deleteApiKey,
   errorMessage,
   getApiKeys,
+  getCollector,
   testCollector,
   updateApiKey,
   type ApiKey,
@@ -17,6 +18,7 @@ import {
 import { AdminOnly } from "@/components/AdminOnly"
 import { useAuth } from "@/components/AuthGate"
 import { CopyButton } from "@/components/CopyButton"
+import { HowToSend } from "@/components/HowToSend"
 import { EmptyState, Loading, Panel } from "@/components/Panel"
 import { PageHeader } from "@/components/PageHeader"
 import { Button } from "@/components/ui"
@@ -45,6 +47,7 @@ function ApiKeysContent() {
   const { session } = useAuth()
   // A new key is tested at once: a test span (or log) goes through the collector with it, as from
   // another app, so the key and the collector are both checked.
+  const collector = useQuery({ queryKey: ["admin-collector"], queryFn: getCollector, enabled: !!session?.canTestCollector })
   const test = useMutation({ mutationFn: (key: CreatedApiKey) => testCollector(key.secret, firstSignal(key)) })
   const { data: keys, isLoading, error } = useQuery({ queryKey: ["admin-api-keys"], queryFn: getApiKeys })
 
@@ -65,6 +68,14 @@ function ApiKeysContent() {
 
   return (
     <>
+      {collector.data && (
+        <Panel title="How to send" subtitle={`To the ${collector.data.database} store`} icon={Send}>
+          <div className="border-t border-[var(--border)] p-4">
+            <HowToSend endpoints={collector.data.endpoints} />
+          </div>
+        </Panel>
+      )}
+
       <Panel title="Create a key" icon={Plus}>
         <form
           className="flex flex-col gap-3 border-t border-[var(--border)] p-4"
@@ -103,17 +114,15 @@ function ApiKeysContent() {
               </code>
               <CopyButton value={created.secret} label="Copy key" showLabel />
             </div>
-            <p className="mt-2 text-[11px] text-[var(--text-dim)]">
-              {created.key.frontend ? (
-                <>
-                  In the frontend's OTLP exporter: <code className="font-mono">{`headers: { "x-api-key": "${created.secret.slice(0, 10)}…" }`}</code>
-                </>
-              ) : (
-                <>
-                  On the sending app: <code className="font-mono">OTEL_EXPORTER_OTLP_HEADERS=x-api-key={created.secret.slice(0, 10)}…</code>
-                </>
-              )}
-            </p>
+            {collector.data ? (
+              <div className="mt-3">
+                <HowToSend endpoints={collector.data.endpoints} apiKey={created.secret} only={created.key.frontend ? "frontend" : "backend"} />
+              </div>
+            ) : (
+              <p className="mt-2 text-[11px] text-[var(--text-dim)]">
+                On the sending app: <code className="font-mono">OTEL_EXPORTER_OTLP_HEADERS=x-api-key={created.secret.slice(0, 10)}…</code>
+              </p>
+            )}
             {session?.canTestCollector && (
               <div className="mt-3">
                 {test.isPending ? (

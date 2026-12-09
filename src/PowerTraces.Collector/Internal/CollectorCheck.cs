@@ -59,8 +59,7 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
                 : "Couldn't find an address the app listens on.");
         }
 
-        var prefix = string.IsNullOrWhiteSpace(options.HttpPrefix) || options.HttpPrefix == "/" ? "" : "/" + options.HttpPrefix.Trim('/');
-        var url = $"{target.BaseUrl}{prefix}/v1/{(logs ? "logs" : "traces")}";
+        var url = $"{target.BaseUrl}{Prefix(options)}/v1/{(logs ? "logs" : "traces")}";
         var traceId = Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
@@ -132,25 +131,82 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
         static PowerTracesCollectorCheckResult Fail(string message) => new(false, null, message, null, null);
     }
 
+    public PowerTracesCollectorEndpoints GetEndpoints(string scheme, string host)
+    {
+        var options = handler.Options;
+        var prefix = Prefix(options);
+        var problem = !handler.Mapped
+            ? "The collector was added but isn't mapped, so nothing answers. Call app.MapPowerTraces()."
+            : options.DisabledReason is not null || stores.All.Count == 0
+                ? "The collector isn't set up, so it refuses everything: see the setup problems."
+                : null;
+
+        if (!string.IsNullOrWhiteSpace(options.PublicUrl))
+        {
+            var url = options.PublicUrl.Trim().TrimEnd('/');
+            return new(options.EnableHttp ? url + prefix : null, options.EnableGrpc ? url : null, "settings",
+                options.AcceptTraces, options.AcceptLogs, NullIfEmpty(options.StoreHeader), problem);
+        }
+
+        var (requestHost, requestPort) = SplitHost(host);
+        var port = requestPort ?? (scheme == "https" ? 443 : 80);
+        var onDashboard = options.Hosts.Count == 0 || options.Hosts.Any(p => Matches(p, requestHost, port));
+        string Origin(int usualPort)
+        {
+            if (onDashboard)
+            {
+                return $"{scheme}://{host}";
+            }
+
+            // The dashboard's host, on a port the collector answers on (OTLP's usual one first).
+            var patterns = options.Hosts.Select(p => SplitHost(p.Trim())).ToList();
+            var (patternHost, patternPort) = patterns.FirstOrDefault(p => p.Port == usualPort) is (not null, _) usual ? usual : patterns[0];
+            var name = patternHost is "*" or "" || (patternHost.StartsWith("*.", StringComparison.Ordinal) && requestHost.EndsWith(patternHost[1..], StringComparison.OrdinalIgnoreCase))
+                ? requestHost
+                : patternHost.Replace("*.", "", StringComparison.Ordinal);
+            var targetPort = patternPort ?? port;
+            var targetScheme = ServerAddresses().FirstOrDefault(a => a.Port == targetPort)?.Scheme ?? scheme;
+            var isDefault = (targetScheme == "https" && targetPort == 443) || (targetScheme == "http" && targetPort == 80);
+            return isDefault ? $"{targetScheme}://{name}" : $"{targetScheme}://{name}:{targetPort}";
+        }
+
+        return new(
+            options.EnableHttp ? Origin(4318) + prefix : null,
+            options.EnableGrpc ? Origin(4317) : null,
+            onDashboard ? "dashboard" : "hosts",
+            options.AcceptTraces, options.AcceptLogs, NullIfEmpty(options.StoreHeader), problem);
+
+        static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
+    }
+
+    private static string Prefix(PowerTracesCollectorOptions options) =>
+        string.IsNullOrWhiteSpace(options.HttpPrefix) || options.HttpPrefix == "/" ? "" : "/" + options.HttpPrefix.Trim('/');
+
+    /// <summary>Whether a <c>Hosts</c> entry (as <c>RequireHost</c> reads it) matches a host and port.</summary>
+    private static bool Matches(string pattern, string host, int port)
+    {
+        var (patternHost, patternPort) = SplitHost(pattern.Trim());
+        return (patternPort is null || patternPort == port)
+            && (patternHost is "*" or ""
+                || (patternHost.StartsWith("*.", StringComparison.Ordinal) && host.EndsWith(patternHost[1..], StringComparison.OrdinalIgnoreCase))
+                || string.Equals(patternHost, host, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The addresses Kestrel listens on (not pipes).</summary>
+    private List<BindingAddress> ServerAddresses() =>
+        (services.GetService<IServer>()?.Features.Get<IServerAddressesFeature>()?.Addresses ?? [])
+            .Select(a => { try { return BindingAddress.Parse(a); } catch (FormatException) { return null; } })
+            .Where(a => a is not null && !a.IsNamedPipe && !a.IsUnixPipe)
+            .Select(a => a!)
+            .ToList();
+
     /// <summary>An address the app listens on that the collector's <c>Hosts</c> allow (plain HTTP
     /// first), as a loopback URL, and the Host header to send when <c>Hosts</c> names a host.</summary>
     private (string BaseUrl, string? Host)? FindAddress(IList<string> hosts)
     {
-        var addresses = services.GetService<IServer>()?.Features.Get<IServerAddressesFeature>()?.Addresses;
-        if (addresses is null)
+        foreach (var address in ServerAddresses().OrderBy(a => a.Scheme == "http" ? 0 : 1))
         {
-            return null;
-        }
-
-        var bound = addresses
-            .Select(a => { try { return BindingAddress.Parse(a); } catch (FormatException) { return null; } })
-            .Where(a => a is not null && !a.IsNamedPipe && !a.IsUnixPipe)
-            .OrderBy(a => a!.Scheme == "http" ? 0 : 1)
-            .ToList();
-
-        foreach (var address in bound)
-        {
-            var host = address!.Host is "*" or "+" or "0.0.0.0" ? "127.0.0.1" : address.Host is "[::]" or "::" ? "localhost" : address.Host;
+            var host = address.Host is "*" or "+" or "0.0.0.0" ? "127.0.0.1" : address.Host is "[::]" or "::" ? "localhost" : address.Host;
             var baseUrl = $"{address.Scheme}://{host}:{address.Port}";
             if (hosts.Count == 0)
             {

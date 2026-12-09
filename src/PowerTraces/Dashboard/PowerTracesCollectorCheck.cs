@@ -9,7 +9,25 @@ public interface IPowerTracesCollectorCheck
     /// (<c>logs</c>) to <paramref name="database"/>, with <paramref name="apiKey"/> as
     /// <c>x-api-key</c> (none: only checks that the collector answers).</summary>
     Task<PowerTracesCollectorCheckResult> RunAsync(string database, string? apiKey, string signal, CancellationToken ct);
+
+    /// <summary>Where senders should send to, for a dashboard opened at
+    /// <paramref name="scheme"/>://<paramref name="host"/> (as the browser sees it).</summary>
+    PowerTracesCollectorEndpoints GetEndpoints(string scheme, string host);
 }
+
+/// <summary>The collector's addresses, as a sender should use them.</summary>
+/// <param name="HttpUrl">The base for OTLP/HTTP, with the HTTP prefix: senders post to
+/// <c>{HttpUrl}/v1/traces</c> and <c>/v1/logs</c>. Null when HTTP is off.</param>
+/// <param name="GrpcUrl">The address for OTLP/gRPC. Null when gRPC is off.</param>
+/// <param name="Source">Where the addresses come from: <c>settings</c> (Collector:PublicUrl),
+/// <c>dashboard</c> (the address the dashboard is open on) or <c>hosts</c> (its host, on a port
+/// from Collector:Hosts).</param>
+/// <param name="AcceptTraces">Traces are accepted.</param>
+/// <param name="AcceptLogs">Logs are accepted.</param>
+/// <param name="StoreHeader">The header a sender may name a database in, if the choice is on.</param>
+/// <param name="Problem">Why nothing can be sent, when that's the case (e.g. not mapped).</param>
+public sealed record PowerTracesCollectorEndpoints(
+    string? HttpUrl, string? GrpcUrl, string Source, bool AcceptTraces, bool AcceptLogs, string? StoreHeader, string? Problem);
 
 /// <summary>What the test request got back.</summary>
 /// <param name="Ok">The collector took the test data and wrote it.</param>

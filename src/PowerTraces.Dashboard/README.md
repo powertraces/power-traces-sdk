@@ -123,6 +123,12 @@ Admins see two more pages:
   Any key can have a rate limit. Change a key's settings later with **Edit**; the key itself
   stays the same.
 
+  When the app also runs the collector, the page starts with **How to send**: the addresses
+  apps should send to (from `Collector:PublicUrl`, or else the address the dashboard is open on,
+  on a port from `Collector:Hosts` when those are set), and code to copy for a backend
+  (OpenTelemetry's environment variables, and .NET) and for a frontend (JavaScript in the
+  browser). A new key shows the same code with the key filled in.
+
   When the app also runs the collector, a new key is tested at once: the app sends a test span (or
   log record, for a frontend key that may send only logs) to its own collector over HTTP, as
   another app would, with the new key. So the key, the collector's routes (`Hosts`, `HttpPrefix`)
@@ -145,7 +151,8 @@ With several databases, both pages manage the one picked in the sidebar:
 The API behind the pages, for admins only, per database (`api/src/{slug}/admin/...`; plain
 `api/admin/...` is the first): `GET`/`POST admin/users`, `PUT admin/users/{name}/password`,
 `DELETE admin/users/{name}`, `GET`/`POST admin/api-keys`, `DELETE admin/api-keys/{id}` and
-`POST admin/collector/test` with `{"apiKey": "...", "signal": "traces"}`. A user's own password:
+`GET admin/collector` (where to send) and `POST admin/collector/test` with
+`{"apiKey": "...", "signal": "traces"}`. A user's own password:
 `POST api/auth/password` with `{"currentPassword": "...", "newPassword": "..."}`.
 
 The older `MapPowerTracesDashboard(path, provider, username, password)` arguments still work and
