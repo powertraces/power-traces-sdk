@@ -242,7 +242,8 @@ internal sealed class HeaderSettings
     public required Regex[] ExcludePaths { get; init; }
 
     /// <summary>Records <paramref name="headers"/> on <paramref name="activity"/> as
-    /// <c>{prefix}&lt;name&gt;</c>, each a list of values.</summary>
+    /// <c>{prefix}&lt;name&gt;</c>: a string for one value (the usual case), a list only when the
+    /// header came more than once.</summary>
     public void Record(Activity activity, string prefix, IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
     {
         foreach (var (name, values) in headers)
@@ -252,7 +253,17 @@ internal sealed class HeaderSettings
                 continue;
             }
 
-            activity.SetTag(prefix + name.ToLowerInvariant(), Hidden.Contains(name) ? [BodyText.Mask] : values.ToArray());
+            if (Hidden.Contains(name))
+            {
+                activity.SetTag(prefix + name.ToLowerInvariant(), BodyText.Mask);
+                continue;
+            }
+
+            var all = values.ToArray();
+            if (all.Length > 0)
+            {
+                activity.SetTag(prefix + name.ToLowerInvariant(), all.Length == 1 ? all[0] : all);
+            }
         }
     }
 

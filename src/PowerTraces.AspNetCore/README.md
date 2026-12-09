@@ -91,8 +91,8 @@ Bodies can hold personal data. Hide what shouldn't be stored, and exclude paths 
 ## Headers
 
 `.AddHeaderCapture(o => ...)` records `http.request.header.<name>` and `http.response.header.<name>`
-(OpenTelemetry's names: lower case, each a list of values), for the same requests and calls as
-bodies.
+(OpenTelemetry's names, in lower case), for the same requests and calls as bodies. A header with
+one value is recorded as a string; only a header sent more than once is a list.
 
 | Setting | Default | What it does |
 |---|---|---|
