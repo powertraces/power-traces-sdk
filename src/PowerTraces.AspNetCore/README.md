@@ -1,6 +1,6 @@
 # PowerTraces.AspNetCore
 
-`app.MapPowerTraces()`: maps every PowerTraces part added to `services.AddPowerTraces(...)` (the
+`app.MapPowerTraces()`: maps every PowerTraces part added to `services.AddPowerTraces()` (the
 [dashboard](https://www.nuget.org/packages/PowerTraces.Dashboard) and the
 [collector](https://www.nuget.org/packages/PowerTraces.Collector)) in one call.
 
@@ -12,7 +12,7 @@ that in any ASP.NET Core app, including one that sends its telemetry over OTLP t
 app, so it works whatever the spans are exported with.
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddBodyCapture()      // request and response bodies
     .AddHeaderCapture()    // request and response headers
     .AddUserCapture();     // who made the request
@@ -91,8 +91,8 @@ Bodies can hold personal data. Hide what shouldn't be stored, and exclude paths 
 ## Headers
 
 `.AddHeaderCapture(o => ...)` records `http.request.header.<name>` and `http.response.header.<name>`
-(OpenTelemetry's names: lower case, each a list of values), for the same requests and calls as
-bodies.
+(OpenTelemetry's names, in lower case), for the same requests and calls as bodies. A header with
+one value is recorded as a string; only a header sent more than once is a list.
 
 | Setting | Default | What it does |
 |---|---|---|

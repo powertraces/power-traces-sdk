@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -11,8 +10,8 @@ namespace PowerTraces;
 /// What is traced is chosen by type: one service with <c>AddServiceTracing&lt;T&gt;()</c>, a
 /// whole assembly with <c>AddAssemblyTracing&lt;T&gt;()</c>. Both can be called as often as
 /// needed: each adds to what is traced, and no service is ever wrapped twice. The settings are
-/// shared: read once from configuration, then each call's <c>configure</c> changes what it sets,
-/// so a later call without one keeps them.</summary>
+/// shared: read from configuration at startup, then each call's <c>configure</c> changes what it
+/// sets, so a later call without one keeps them.</summary>
 /// <remarks>
 /// Services are wrapped when these are called, so call them after registering the services; ones
 /// registered later aren't traced, and are reported at startup. Each call becomes a span named
@@ -59,12 +58,16 @@ public static class PowerTracesBuilderServiceTracingExtensions
         if (!state.SetUp)
         {
             state.SetUp = true;
-            builder.Section?.GetSection("ServiceTracing").Bind(state.Options);
             builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ServiceTracingCheck>());
             builder.Services.ConfigureOpenTelemetryTracerProvider(tracing => tracing.AddSource(ServiceTracingState.ActivitySourceName));
         }
 
-        configure?.Invoke(state.Options);
+        if (configure is not null)
+        {
+            configure(state.Options);
+            state.Configures.Add(configure);
+        }
+
         return (state, state.Options);
     }
 }

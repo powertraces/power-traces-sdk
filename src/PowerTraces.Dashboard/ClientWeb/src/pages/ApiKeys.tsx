@@ -120,7 +120,7 @@ function ApiKeysContent() {
         ) : !keys?.length ? (
           <EmptyState
             label="No keys added here yet."
-            hint="Without any key, here or in the app's settings (PowerTraces:Collector:ApiKeys), the collector accepts telemetry from anyone who can reach it. Keys in the settings still work, and aren't listed here."
+            hint="Without a key, the collector writes nothing to this store: add one for each app that sends here. The app's own exporter doesn't need one."
             icon={KeyRound}
           />
         ) : (

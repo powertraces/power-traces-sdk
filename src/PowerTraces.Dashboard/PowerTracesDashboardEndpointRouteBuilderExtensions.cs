@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using PowerTraces.Dashboard.Internal;
@@ -24,7 +23,7 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
     /// <param name="configureSecurity">Who may open the dashboard: sign-in accounts (a signed token
     /// after login, instead of a password on every request) and the networks it answers.</param>
     public static IEndpointConventionBuilder MapPowerTracesDashboard(
-        this IEndpointRouteBuilder endpoints, string prefix = PowerTracesConfiguration.DefaultDashboardPrefix,
+        this IEndpointRouteBuilder endpoints, string prefix = PowerTracesConfiguration.DefaultDashboardPath,
         Action<PowerTracesDashboardUiOptions>? configureUi = null,
         Action<PowerTracesDashboardSecurityOptions>? configureSecurity = null)
     {
@@ -36,8 +35,8 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
     }
 
     /// <summary>Mounts the dashboard with the settings given to
-    /// <c>services.AddPowerTraces(...).AddDashboard(...)</c> (prefix, branding, sign-in, allowed
-    /// networks, hosts), over every registered store. Without <c>.AddDashboard()</c>, it's the
+    /// <c>services.AddPowerTraces().AddDashboard(...)</c> (path, branding, sign-in, allowed
+    /// networks, hosts), over every database added. Without <c>.AddDashboard()</c>, it's the
     /// dashboard at "/otel" with default settings. <c>app.MapPowerTraces()</c> calls this for you.</summary>
     /// <param name="endpoints">The app (or route group) to mount on.</param>
     public static IEndpointConventionBuilder MapPowerTracesDashboard(this IEndpointRouteBuilder endpoints)
@@ -45,40 +44,28 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
         var mount = endpoints.ServiceProvider.GetService<PowerTracesDashboardMountOptions>();
         if (mount is null)
         {
-            return endpoints.MapPowerTracesDashboard(PowerTracesConfiguration.DefaultDashboardPrefix, configureUi: null, configureSecurity: null);
+            return endpoints.MapPowerTracesDashboard(PowerTracesConfiguration.DefaultDashboardPath, configureUi: null, configureSecurity: null);
         }
 
-        return Mount(endpoints, mount.Prefix, mount.Hosts, () => DiscoverSources(endpoints.ServiceProvider), mount.Ui, mount.Security, lockedBecause: null);
+        return Mount(endpoints, mount.Path, mount.Hosts, () => DiscoverSources(endpoints.ServiceProvider), mount.Ui, mount.Security, lockedBecause: null);
     }
 
     private static List<(string Name, PowerTracesDatabaseProvider? Provider, IDashboardStore Store)> DiscoverSources(IServiceProvider services)
     {
-        var problems = PowerTracesProblems.For(services);
-        var registered = PowerTracesDashboardSources.GetSources(services);
-        if (registered.Count == 0)
+        // Names are already unique: the catalog keeps the first of two with one name and reports it.
+        var entries = PowerTracesDashboardSources.GetSources(services);
+        if (entries.Count == 0)
         {
-            problems.Report(Part, PowerTracesProblemSeverity.Error,
-                "The dashboard has no store to show. Add one to services.AddPowerTraces(...) (e.g. .AddSqlServer() with PowerTraces:ConnectionString), " +
+            PowerTracesProblems.For(services).Report(Part, PowerTracesProblemSeverity.Error,
+                "The dashboard has no database to show. Add one to services.AddPowerTraces() (e.g. .AddSqlServer() with PowerTraces:SqlServer set to a connection string), " +
                 "or call a provider package's AddPowerTracesXxxDashboard(...).");
         }
 
-        var sources = new List<(string, PowerTracesDatabaseProvider?, IDashboardStore)>();
-        foreach (var source in registered)
-        {
-            if (sources.Any(s => string.Equals(s.Item1, source.Name, StringComparison.OrdinalIgnoreCase)))
-            {
-                problems.Report(Part, PowerTracesProblemSeverity.Error,
-                    $"Two stores are named \"{source.Name}\"; the dashboard shows only the first. Give each its own name.");
-                continue;
-            }
-
-            if (services.GetKeyedService<IDashboardStore>(PowerTracesDashboardSources.StoreKey(source.Name)) is { } store)
-            {
-                sources.Add((source.Name, source.Provider, store));
-            }
-        }
-
-        return sources;
+        return entries
+            .Select(e => (e.Name, (PowerTracesDatabaseProvider?)e.Provider, Store: PowerTracesDashboardSources.GetStore(services, e.Name)))
+            .Where(e => e.Store is not null)
+            .Select(e => (e.Name, e.Item2, e.Store!))
+            .ToList();
     }
 
     /// <summary>Mounts the dashboard over the one store registered under
@@ -89,7 +76,7 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
     /// <param name="prefix">The path the dashboard is served under, e.g. "/otel".</param>
     /// <param name="provider">Which registered <see cref="IDashboardStore"/> to browse.</param>
     /// <param name="username">With <paramref name="password"/>: one account for the login page,
-    /// the same as adding it to <see cref="PowerTracesDashboardSecurityOptions.Users"/>.</param>
+    /// the same as adding it to <see cref="PowerTracesDashboardSecurityOptions.Admins"/>.</param>
     /// <param name="password">See <paramref name="username"/>.</param>
     /// <param name="configureUi">Branding and the retention sweep.</param>
     /// <param name="configureSecurity">Who may open the dashboard: sign-in accounts and the
@@ -108,17 +95,15 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
         var services = endpoints.ServiceProvider;
         IReadOnlyList<(string, PowerTracesDatabaseProvider?, IDashboardStore)> Sources()
         {
-            var store = services.GetKeyedService<IDashboardStore>(provider);
-            if (store is null)
+            var entry = PowerTracesDashboardSources.GetSources(services).LastOrDefault(e => e.Provider == provider);
+            if (entry is null || PowerTracesDashboardSources.GetStore(services, entry.Name) is not { } store)
             {
                 PowerTracesProblems.For(services).Report(Part, PowerTracesProblemSeverity.Error,
-                    $"The dashboard at {prefix} shows nothing: no {provider} store is registered. Register one (e.g. .Add{provider}() on AddPowerTraces(...)).");
+                    $"The dashboard at {prefix} shows nothing: no {provider} database was added. Add one (e.g. .Add{provider}() on AddPowerTraces()).");
                 return [];
             }
 
-            var name = services.GetServices<PowerTracesDashboardSource>().LastOrDefault(s => s.Provider == provider)?.Name
-                ?? PowerTracesDashboardSources.DefaultName(provider);
-            return [(name, provider, store)];
+            return [(entry.Name, provider, store)];
         }
 
         var ui = new PowerTracesDashboardUiOptions();
@@ -126,76 +111,11 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
         var security = new PowerTracesDashboardSecurityOptions();
         if (!string.IsNullOrEmpty(username))
         {
-            security.AddUser(username, password!);
+            security.AddAdmin(username, password!);
         }
 
         configureSecurity?.Invoke(security);
         return Mount(endpoints, prefix, [], Sources, ui, security, lockedBecause);
-    }
-
-    /// <summary>Mounts the dashboard over every registered store (see
-    /// <see cref="MapPowerTracesDashboard(IEndpointRouteBuilder, string, Action{PowerTracesDashboardUiOptions}?, Action{PowerTracesDashboardSecurityOptions}?)"/>)
-    /// with every setting read from the <paramref name="sectionName"/> section of
-    /// <paramref name="configuration"/>: <c>Dashboard:Prefix</c> (default "/otel"),
-    /// <c>Dashboard:Ui</c> (title, retention sweep) and <c>Dashboard:Security</c> (sign-in accounts,
-    /// signing key, allowed networks, blocked-address page); see
-    /// <see cref="PowerTracesConfiguration"/>. <paramref name="configureUi"/> and
-    /// <paramref name="configureSecurity"/> run after the configuration is applied, for anything set
-    /// in code.</summary>
-    /// <param name="endpoints">The app (or route group) to mount on.</param>
-    /// <param name="configuration">Usually <c>app.Configuration</c>.</param>
-    /// <param name="sectionName">The configuration section holding PowerTraces' settings.</param>
-    /// <param name="configureUi">Runs after <c>Dashboard:Ui</c> is applied.</param>
-    /// <param name="configureSecurity">Runs after <c>Dashboard:Security</c> is applied.</param>
-    public static IEndpointConventionBuilder MapPowerTracesDashboard(
-        this IEndpointRouteBuilder endpoints, IConfiguration configuration,
-        string sectionName = PowerTracesConfiguration.DefaultSectionName,
-        Action<PowerTracesDashboardUiOptions>? configureUi = null,
-        Action<PowerTracesDashboardSecurityOptions>? configureSecurity = null)
-    {
-        var dashboard = configuration.GetSection(sectionName).GetSection("Dashboard");
-        return endpoints.MapPowerTracesDashboard(
-            PowerTracesConfiguration.GetDashboardPrefix(configuration, sectionName),
-            configureUi: o =>
-            {
-                dashboard.GetSection("Ui").Bind(o);
-                configureUi?.Invoke(o);
-            },
-            configureSecurity: o =>
-            {
-                dashboard.GetSection("Security").Bind(o);
-                configureSecurity?.Invoke(o);
-            });
-    }
-
-    /// <summary>The configuration-driven mount over the one store registered under
-    /// <paramref name="provider"/>, without a source picker. Kept for existing apps.</summary>
-    /// <param name="endpoints">The app (or route group) to mount on.</param>
-    /// <param name="configuration">Usually <c>app.Configuration</c>.</param>
-    /// <param name="provider">Which registered <see cref="IDashboardStore"/> to browse.</param>
-    /// <param name="sectionName">The configuration section holding PowerTraces' settings.</param>
-    /// <param name="configureUi">Runs after <c>Dashboard:Ui</c> is applied.</param>
-    /// <param name="configureSecurity">Runs after <c>Dashboard:Security</c> is applied.</param>
-    public static IEndpointConventionBuilder MapPowerTracesDashboard(
-        this IEndpointRouteBuilder endpoints, IConfiguration configuration, PowerTracesDatabaseProvider provider,
-        string sectionName = PowerTracesConfiguration.DefaultSectionName,
-        Action<PowerTracesDashboardUiOptions>? configureUi = null,
-        Action<PowerTracesDashboardSecurityOptions>? configureSecurity = null)
-    {
-        var dashboard = configuration.GetSection(sectionName).GetSection("Dashboard");
-        return endpoints.MapPowerTracesDashboard(
-            PowerTracesConfiguration.GetDashboardPrefix(configuration, sectionName),
-            provider,
-            configureUi: o =>
-            {
-                dashboard.GetSection("Ui").Bind(o);
-                configureUi?.Invoke(o);
-            },
-            configureSecurity: o =>
-            {
-                dashboard.GetSection("Security").Bind(o);
-                configureSecurity?.Invoke(o);
-            });
     }
 
     private const string Part = "Dashboard";
@@ -339,6 +259,11 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
                     return await next(ctx).ConfigureAwait(false);
                 }
 
+                if (!security.CanAccess(ctx.HttpContext, source.Name))
+                {
+                    return NoAccess(source);
+                }
+
                 try
                 {
                     // Cheap after the first call — each IDashboardStore guards its own schema/index
@@ -381,6 +306,12 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
                     return;
                 }
 
+                if (!security.CanAccess(context, source.Name))
+                {
+                    await NoAccess(source).ExecuteAsync(context).ConfigureAwait(false);
+                    return;
+                }
+
                 try
                 {
                     await source.Store.EnsureSchemaAsync(context.RequestAborted).ConfigureAwait(false);
@@ -395,23 +326,30 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
 #endif
         // Endpoints that read no store: they keep answering even when a store can't be reached.
         var api = ApiFor("/api", null);
-        api.MapGet("/sources", () => Results.Ok(sources.Select(s => new { s.Name, s.Slug, Provider = s.Provider?.ToString() })));
+        // Only the stores the signed-in account may open: an admin, all; a user, those they signed in to.
+        api.MapGet("/sources", (HttpContext context) => Results.Ok(sources
+            .Where(s => security.CanAccess(context, s.Name))
+            .Select(s => new { s.Name, s.Slug, Provider = s.Provider?.ToString(), KeepsAccounts = security.KeepsAccounts(s.Name) })));
 
         // Setup problems PowerTraces worked around instead of stopping the app; only for signed-in users.
         api.MapGet("/problems", () => Results.Ok(problems.All.Select(p => new { p.Part, Severity = p.Severity.ToString(), p.Message, p.At })));
         security.UseAccounts(sources.Select(s => (s.Name, s.Store)), problems);
         security.MapAuthEndpoints(group, api);
-        security.MapAdminEndpoints(api);
 
-        // The first store also answers on /api/..., as a single-store mount always has.
+        // The first store also answers on /api/..., as a single-store mount always has. Each store
+        // keeps its own users and API keys, managed under its own api/.../admin.
         if (sources.Count > 0)
         {
-            ApiFor("/api", sources[0]).MapQueryEndpoints(sources[0].Store);
+            var first = ApiFor("/api", sources[0]);
+            first.MapQueryEndpoints(sources[0].Store);
+            security.MapAdminEndpoints(first, sources[0].Name);
         }
 
         foreach (var source in sources)
         {
-            ApiFor("/api/src/" + source.Slug, source).MapQueryEndpoints(source.Store);
+            var storeApi = ApiFor("/api/src/" + source.Slug, source);
+            storeApi.MapQueryEndpoints(source.Store);
+            security.MapAdminEndpoints(storeApi, source.Name);
         }
 
         // Anything else under /api is a mistake (an unknown store, a typo), not a page of the app:
@@ -422,12 +360,16 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
 
         return group;
 
+        // A store the signed-in user didn't sign in to: as if it weren't there.
+        static IResult NoAccess(DashboardDataSource source) =>
+            Results.Json(new { error = $"You can't open \"{source.Name}\"." }, statusCode: StatusCodes.Status403Forbidden);
+
         // A store that can't be reached (wrong password, database down) answers 503 with what's
         // wrong instead of a bare 500, and is listed with the setup problems until it works again.
         IResult Unreachable(DashboardDataSource source, Exception ex)
         {
             var message = $"Store \"{source.Name}\" can't be reached: {PowerTracesConnectionStrings.SafeReason(ex, source.Provider)}";
-            problems.Report("Stores", PowerTracesProblemSeverity.Error, message, PowerTracesProblems.StoreKey(source.Name));
+            problems.Report("Databases", PowerTracesProblemSeverity.Error, message, PowerTracesProblems.StoreKey(source.Name));
             return Results.Json(new { error = message }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
     }

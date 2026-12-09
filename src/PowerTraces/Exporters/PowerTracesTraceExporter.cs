@@ -333,14 +333,14 @@ public sealed class PowerTracesTraceExporter(IStorageWriter writer, PowerTracesE
             AttributeValues = AttributeText.Flatten(attributesJson),
             ScopeLibraryName = activity.Source.Name,
             ScopeLibraryVersion = activity.Source.Version,
-            EventsJson = AttributeJson.SerializeEvents(activity.Events, options.CaptureSourceSnapshots ? attributes => AddSourceSnapshots(attributes, options) : null),
+            EventsJson = AttributeJson.SerializeEvents(activity.Events, Diagnostics.SourceSnapshotRecorder.IsEnabled ? AddSourceSnapshots : null),
             LinksJson = AttributeJson.SerializeLinks(activity.Links),
         };
     }
 
-    /// <summary>For <see cref="PowerTracesExporterOptions.CaptureSourceSnapshots"/>: an
-    /// <c>exception</c> event without <c>exception.details</c> gets them from its stack trace text.</summary>
-    private static void AddSourceSnapshots(Dictionary<string, object?> attributes, PowerTracesExporterOptions options)
+    /// <summary>With <c>AddSourceSnapshots()</c>: an <c>exception</c> event recorded some other
+    /// way, without <c>exception.details</c>, gets them from its stack trace text.</summary>
+    private static void AddSourceSnapshots(Dictionary<string, object?> attributes)
     {
         if (attributes.ContainsKey(Diagnostics.ExceptionDetails.AttributeKey))
         {
@@ -353,8 +353,8 @@ public sealed class PowerTracesTraceExporter(IStorageWriter writer, PowerTracesE
                 attributes.GetValueOrDefault("exception.type")?.ToString(),
                 attributes.GetValueOrDefault("exception.message")?.ToString(),
                 attributes.GetValueOrDefault("exception.stacktrace")?.ToString(),
-                Math.Clamp(options.SourceSnapshotLines, 0, 50),
-                Math.Clamp(options.SourceSnapshotFrames, 0, 20));
+                Diagnostics.SourceSnapshotRecorder.Lines,
+                Diagnostics.SourceSnapshotRecorder.Frames);
             if (details is not null)
             {
                 attributes[Diagnostics.ExceptionDetails.AttributeKey] = details;

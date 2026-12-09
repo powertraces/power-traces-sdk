@@ -32,15 +32,15 @@ public sealed class PowerTracesExporterOptions
     /// match on either drops the whole trace. A pattern matches anywhere in the path unless anchored
     /// with <c>^</c>/<c>$</c>: <c>"^/health$"</c>, <c>"\.(css|js|png|ico|svg|woff2?)$"</c>,
     /// <c>"^/api/v1/internal/"</c>. Add the dashboard's own mount here (<c>"^/otel(/|$)"</c>) so
-    /// browsing it doesn't fill the trace list with its own requests; the <c>IConfiguration</c>
-    /// overloads do that for you. An invalid pattern stops the app at startup.</summary>
+    /// browsing it doesn't fill the trace list with its own requests; <c>.AddExporter()</c> does that
+    /// for you, and skips (and reports) an invalid pattern.</summary>
     public IList<string> ExcludePaths { get; } = [];
 
-    /// <summary>With <c>AddPowerTraces(...).AddExporter()</c>: the names of the registered stores
-    /// this app's own telemetry is written to. Empty (the default): all of them. Not used by the
-    /// <c>AddPowerTracesXxxExporter(connectionString)</c> methods, which write to the one database
-    /// they're given.</summary>
-    public IList<string> Stores { get; } = [];
+    /// <summary>With <c>AddPowerTraces().AddExporter()</c>: the names of the databases this app's
+    /// own telemetry is written to (the keys under <c>PowerTraces:SqlServer</c>, ...). Empty (the
+    /// default): all of them. Not used by the <c>AddPowerTracesXxxExporter(connectionString)</c>
+    /// methods, which write to the one database they're given.</summary>
+    public IList<string> Databases { get; } = [];
 
     /// <summary>How long one <see cref="ExcludePaths"/> pattern may take on one path before it's
     /// treated as not matching (default 100 ms), so a badly written pattern can't stall export.</summary>
@@ -54,27 +54,7 @@ public sealed class PowerTracesExporterOptions
     /// (<c>JsonElement</c>/<c>JsonNode</c>) are always stored exactly as given, whatever the case.</summary>
     public JsonSerializerOptions? AttributeJsonOptions { get; set; }
 
-    /// <summary>Adds source snapshots to exceptions recorded by anything else — instrumentation
-    /// (e.g. ASP.NET Core's or HttpClient's <c>RecordException</c>) or OpenTelemetry's own
-    /// <c>Activity.AddException</c>/<c>RecordException</c>: the exporter reads the frames from the
-    /// <c>exception.stacktrace</c> text and attaches the code around each of the app's own lines,
-    /// as <see cref="ActivityExceptionExtensions.RecordExceptionWithSource"/> does. Off by default:
-    /// it puts source code into the telemetry database. Source comes from PDB-embedded sources
-    /// (<c>&lt;EmbedAllSources&gt;true&lt;/EmbedAllSources&gt;</c>) or the files on disk.
-    /// <c>AddPowerTraces(...).AddSourceSnapshots()</c> does this in the app instead, from the
-    /// exception itself, whatever the spans are exported with (OTLP to the collector included);
-    /// exceptions it already covered are left as they are here.</summary>
-    public bool CaptureSourceSnapshots { get; set; }
-
-    /// <summary>Lines of source before and after the line that ran, for
-    /// <see cref="CaptureSourceSnapshots"/>.</summary>
-    public int SourceSnapshotLines { get; set; } = 5;
-
-    /// <summary>How many of the app's own frames per exception get a snapshot, for
-    /// <see cref="CaptureSourceSnapshots"/>.</summary>
-    public int SourceSnapshotFrames { get; set; } = 3;
-
-    /// <summary>The registered store these settings write to, when known (set by
+    /// <summary>The database these settings write to, when known (set by
     /// <c>AddPowerTraces().AddExporter()</c>), for naming it in reported problems.</summary>
     internal string? StoreName { get; set; }
 
@@ -92,9 +72,6 @@ public sealed class PowerTracesExporterOptions
             CommandTimeoutSeconds = CommandTimeoutSeconds,
             OnExportError = OnExportError,
             AttributeJsonOptions = AttributeJsonOptions,
-            CaptureSourceSnapshots = CaptureSourceSnapshots,
-            SourceSnapshotLines = SourceSnapshotLines,
-            SourceSnapshotFrames = SourceSnapshotFrames,
             ExcludePathMatchTimeout = ExcludePathMatchTimeout,
         };
         foreach (var pattern in ExcludePaths)

@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PowerTraces.Dashboard;
 using PowerTraces.Dashboard.Query;
@@ -40,32 +39,6 @@ public static class PowerTracesSqliteExtensions
         var options = BuildOptions(connectionStringOrPath, configure);
         return builder.AddPowerTracesExporter(new SqliteStorageWriter(options), options);
     }
-
-    /// <summary>Same as the connection-string overload, with every setting read from the
-    /// <paramref name="sectionName"/> section of <paramref name="configuration"/> (connection string,
-    /// <c>Schema</c>, <c>Dashboard:Store</c>); see <see cref="PowerTracesConfiguration"/>.
-    /// <paramref name="configure"/> runs afterwards, for anything set in code.</summary>
-    public static IServiceCollection AddPowerTracesSqliteDashboard(this IServiceCollection services, IConfiguration configuration, string sectionName = PowerTracesConfiguration.DefaultSectionName, Action<PowerTracesDashboardOptions>? configure = null) =>
-        services.AddPowerTracesSqliteDashboard(
-            PowerTracesConfiguration.GetDashboardConnectionString(configuration, sectionName),
-            PowerTracesConfiguration.ConfigureDashboardStore(configuration, sectionName, configure));
-
-    /// <summary>Same as the connection-string overload, with every setting read from the
-    /// <paramref name="sectionName"/> section of <paramref name="configuration"/> (connection string,
-    /// <c>Schema</c>, <c>Exporter</c>; the dashboard's own prefix is left out of export); see
-    /// <see cref="PowerTracesConfiguration"/>. <paramref name="configure"/> runs afterwards, for
-    /// anything set in code such as <c>OnExportError</c>.</summary>
-    public static TracerProviderBuilder AddPowerTracesSqliteExporter(this TracerProviderBuilder builder, IConfiguration configuration, string sectionName = PowerTracesConfiguration.DefaultSectionName, Action<PowerTracesExporterOptions>? configure = null) =>
-        builder.AddPowerTracesSqliteExporter(
-            PowerTracesConfiguration.GetExporterConnectionString(configuration, sectionName),
-            PowerTracesConfiguration.ConfigureExporter(configuration, sectionName, configure));
-
-    /// <summary>Same as the connection-string overload, with every setting read from
-    /// configuration; see the <see cref="TracerProviderBuilder"/> overload.</summary>
-    public static LoggerProviderBuilder AddPowerTracesSqliteExporter(this LoggerProviderBuilder builder, IConfiguration configuration, string sectionName = PowerTracesConfiguration.DefaultSectionName, Action<PowerTracesExporterOptions>? configure = null) =>
-        builder.AddPowerTracesSqliteExporter(
-            PowerTracesConfiguration.GetExporterConnectionString(configuration, sectionName),
-            PowerTracesConfiguration.ConfigureExporter(configuration, sectionName, configure));
 
     private static PowerTracesExporterOptions BuildOptions(string connectionStringOrPath, Action<PowerTracesExporterOptions>? configure)
     {

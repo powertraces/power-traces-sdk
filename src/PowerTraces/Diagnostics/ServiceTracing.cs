@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -49,12 +50,17 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
     /// wrapped here, and the integration asks <see cref="TracedBy(Type, Type?, bool)"/> what to trace.</summary>
     public bool External { get; private set; }
 
-    /// <summary>Whether the first <c>AddServiceTracing</c>/<c>AddAssemblyTracing</c> has read the
-    /// configuration and registered the startup check and the <c>ActivitySource</c>.</summary>
+    /// <summary>Whether the first <c>AddServiceTracing</c>/<c>AddAssemblyTracing</c> has
+    /// registered the startup check and the <c>ActivitySource</c>.</summary>
     public bool SetUp { get; set; }
 
-    /// <summary>The settings every call shares and changes.</summary>
+    /// <summary>The settings every call shares and changes, from code only: configuration is read
+    /// at startup (<see cref="Reload"/>).</summary>
     public PowerTracesServiceTracingOptions Options { get; } = new();
+
+    /// <summary>Each call's <c>configure</c>, in order, replayed over the configuration's settings
+    /// at startup.</summary>
+    public List<Action<PowerTracesServiceTracingOptions>> Configures { get; } = [];
 
     /// <summary><see cref="Options"/>, checked: read by every proxy at each call.</summary>
     public volatile ServiceTracingSettings Settings = ServiceTracingSettings.Default;
@@ -98,6 +104,8 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
 
     private void Apply(PowerTracesServiceTracingOptions options)
     {
+        // Patterns known now also decide which interfaces of an assembly are wrapped; ones only in
+        // configuration are applied at each call (see Reload).
         foreach (var pattern in options.Exclude.Where(p => !string.IsNullOrWhiteSpace(p)))
         {
             if (_excludePatterns.Add(pattern.Trim()))
@@ -106,13 +114,43 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
             }
         }
 
+        Settings = Check(options);
+        Wrap();
+    }
+
+    /// <summary>The settings again, now that configuration can be read: the
+    /// <c>ServiceTracing</c> section, then <c>services.Configure</c>, then every call's
+    /// <c>configure</c> in order.</summary>
+    public void Reload(IServiceProvider services, IConfigurationSection? section)
+    {
+        var options = PowerTracesSettings.Build<PowerTracesServiceTracingOptions>(
+            services, section, Microsoft.Extensions.Options.Options.DefaultName,
+            o => { foreach (var configure in Configures) { configure(o); } });
+        Settings = Check(options);
+    }
+
+    private ServiceTracingSettings Check(PowerTracesServiceTracingOptions options)
+    {
         if (options.MaxArgumentLength < 1)
         {
             problems.Report(Part, PowerTracesProblemSeverity.Warning, $"MaxArgumentLength must be at least 1 (found {options.MaxArgumentLength}); using the default, 1024.");
             options.MaxArgumentLength = 1024;
         }
 
-        Settings = new ServiceTracingSettings(
+        var exclude = new List<Regex>();
+        foreach (var pattern in options.Exclude.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                exclude.Add(Pattern(pattern));
+            }
+            catch (ArgumentException ex)
+            {
+                problems.Report(Part, PowerTracesProblemSeverity.Warning, $"Exclude: '{pattern}' can't be used and is ignored ({ex.Message}).");
+            }
+        }
+
+        return new ServiceTracingSettings(
             options.RecordArguments,
             new HashSet<string>(
                 (options.UseDefaultHiddenArguments ? PowerTracesServiceTracingOptions.DefaultHiddenArguments : [])
@@ -121,9 +159,7 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
                     .Select(ServiceTracingSettings.NormalizeName),
                 StringComparer.Ordinal),
             options.MaxArgumentLength,
-            _exclude.ToArray());
-
-        Wrap();
+            exclude.ToArray());
     }
 
     /// <summary>Hands tracing to an integration that intercepts calls itself, putting back any
@@ -295,13 +331,14 @@ internal sealed class ServiceTracingState(IServiceCollection services, PowerTrac
     }
 }
 
-/// <summary>Reports, at startup, traced interfaces that were registered after
+/// <summary>Reads the settings from configuration, then reports, at startup, traced interfaces that were registered after
 /// <c>AddServiceTracing</c>/<c>AddAssemblyTracing</c> and so aren't traced, and services given to
 /// <c>AddServiceTracing&lt;T&gt;()</c> that were never registered through an interface.</summary>
-internal sealed class ServiceTracingCheck(ServiceTracingState state, PowerTracesProblems problems) : IHostedService
+internal sealed class ServiceTracingCheck(ServiceTracingState state, PowerTracesProblems problems, PowerTracesSettings settings, IServiceProvider services) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        state.Reload(services, settings.GetSection(services)?.GetSection("ServiceTracing"));
         var missed = state.Missed();
         var notFound = state.NotFound();
         if (notFound.Count > 0)
@@ -442,7 +479,7 @@ internal class ServiceTracingProxy : DispatchProxy
         }
 
         var methodName = $"{ServiceTracingState.Name(type)}.{method.Name}";
-        if (settings.Exclude.Any(p => p.IsMatch(methodName)))
+        if (settings.Exclude.Length > 0 && settings.Exclude.Any(p => p.IsMatch(methodName) || p.IsMatch(ServiceTracingState.Name(type))))
         {
             return null;
         }

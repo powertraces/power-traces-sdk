@@ -17,7 +17,7 @@ namespace PowerTraces.Abp;
 /// {
 ///     public override void ConfigureServices(ServiceConfigurationContext context)
 ///     {
-///         context.Services.AddPowerTraces(context.Services.GetConfiguration())
+///         context.Services.AddPowerTraces()
 ///             .AddAssemblyTracing&lt;MyAppApplicationModule&gt;()
 ///             .AddAssemblyTracing&lt;MyAppDomainModule&gt;();
 ///     }

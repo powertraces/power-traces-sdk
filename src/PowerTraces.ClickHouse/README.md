@@ -27,15 +27,15 @@ using PowerTraces;
 builder.Services.AddOpenTelemetry()
     .WithTracing(t => t.AddAspNetCoreInstrumentation());   // the instrumentation you want
 
-builder.Services.AddPowerTraces(builder.Configuration)
-    .AddClickHouse()     // the database: PowerTraces:ConnectionString
+builder.Services.AddPowerTraces()
+    .AddClickHouse()     // the database: PowerTraces:ClickHouse
     .AddExporter();      // this app's traces and logs, written there
 ```
 
 ```json
 {
   "PowerTraces": {
-    "ConnectionString": "Host=localhost;Port=8123;Username=default;Password=...",
+    "ClickHouse": "Host=localhost;Port=8123;Username=default;Password=...",
     "Schema": "powertraces",
     "Exporter": {
       "CommandTimeoutSeconds": 30,
@@ -48,14 +48,20 @@ builder.Services.AddPowerTraces(builder.Configuration)
 - **`Schema`** is the ClickHouse database the tables live in, created if it's missing. Default
   `powertraces`.
 - **The connection string** is ClickHouse.Driver's (`Host`, `Port`, `Username`, `Password`, and
-  `Protocol=https` with port 8443 for ClickHouse Cloud). It can also be `ConnectionStrings:PowerTraces`.
-  Keep passwords out of the file: use user secrets, or an environment variable
-  (`PowerTraces__ConnectionString=...`).
+  `Protocol=https` with port 8443 for ClickHouse Cloud). It can also be `ConnectionStrings:PowerTraces`,
+  when ClickHouse is the only kind of database added. Keep passwords out of the file: use user
+  secrets, or an environment variable (`PowerTraces__ClickHouse=...`).
 - **Without configuration:** `.AddClickHouse("Main", connectionString)`.
 
-Several databases, of this kind or others, go under `PowerTraces:Stores`, each with a name and
-`"Provider": "ClickHouse"`; see the
-[main README](https://github.com/powertraces/power-traces-sdk#everything-in-appsettingsjson).
+Several databases of this kind are listed by name, each a connection string or an object with its
+own `ConnectionString`, `Schema` and `MaxConcurrentQueries`; the name is what the dashboard shows:
+
+```json
+{ "PowerTraces": { "ClickHouse": { "Analytics": "Host=...", "Archive": { "ConnectionString": "Host=...", "Schema": "archive" } } } }
+```
+
+Other kinds sit beside it, each with its own `.AddXxx()`; see the
+[main README](https://github.com/powertraces/power-traces-sdk#the-databases).
 
 `AddPowerTracesClickHouseExporter(connectionString)` inside `WithTracing`/`WithLogging`, and
 `AddPowerTracesClickHouseDashboard(connectionString)`, work too.
@@ -65,7 +71,7 @@ Several databases, of this kind or others, go under `PowerTraces:Stores`, each w
 Add [`PowerTraces.Dashboard`](https://www.nuget.org/packages/PowerTraces.Dashboard):
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddClickHouse()
     .AddExporter()
     .AddDashboard();

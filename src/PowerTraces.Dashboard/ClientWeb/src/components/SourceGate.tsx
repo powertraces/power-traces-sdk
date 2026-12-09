@@ -44,7 +44,8 @@ export function SourceGate({ children }: { children: ReactNode }) {
           if (stale) {
             window.history.replaceState(null, "", `${mountBase}${stale[1] ?? "/"}${window.location.search}${window.location.hash}`)
           }
-          setApiSource(null)
+          // Still the store's own API: a user may see only one store, and not the first.
+          setApiSource(sources[0].slug)
           setState({ sources, current: null })
           return
         }
@@ -134,7 +135,7 @@ function NoSources() {
           <ProblemList problems={data} className="mt-5 text-[13px]" />
         ) : (
           <p className="mt-5 text-[13px] text-[var(--text-muted)]">
-            Add a store to <code>services.AddPowerTraces(...)</code>, e.g. <code>.AddSqlServer()</code> with <code>PowerTraces:ConnectionString</code>.
+            Add a database to <code>services.AddPowerTraces()</code>, e.g. <code>.AddSqlServer()</code> with <code>PowerTraces:SqlServer</code> set to a connection string.
           </p>
         )}
       </div>

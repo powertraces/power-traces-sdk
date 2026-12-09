@@ -30,16 +30,16 @@ dotnet add package PowerTraces.MSSQL   # or whichever provider you're already ex
 ```csharp
 using PowerTraces;
 
-builder.Services.AddPowerTraces(builder.Configuration)
-    .AddSqlServer()      // the database: PowerTraces:ConnectionString (or several; see below)
-    .AddDashboard();     // the UI, at PowerTraces:Dashboard:Prefix (default "/otel")
+builder.Services.AddPowerTraces()
+    .AddSqlServer()      // the database: PowerTraces:SqlServer (or several; see below)
+    .AddDashboard();     // the UI, at PowerTraces:Dashboard:Path (default "/otel")
 
 var app = builder.Build();
 app.MapPowerTraces();
 ```
 
 Every setting below can be given in code, `.AddDashboard(o => ...)`, or in the
-`PowerTraces:Dashboard` configuration section (see [Settings in appsettings.json](#settings-in-appsettingsjson)).
+`PowerTraces:Dashboard` configuration section, where they all sit at one level (see [Settings in appsettings.json](#settings-in-appsettingsjson)).
 
 Open `/otel`:
 
@@ -68,7 +68,7 @@ mounts the dashboard: at startup, then hourly. When several apps mount a dashboa
 database, one is enough — turn it off in the others:
 
 ```csharp
-.AddDashboard(o => o.Ui.RetentionSweepInterval = null)
+.AddDashboard(o => o.Ui.RetentionSweepInterval = null)   // or "RetentionSweepInterval": null
 ```
 
 ## Sign-in (optional)
@@ -76,8 +76,8 @@ database, one is enough — turn it off in the others:
 ```csharp
 .AddDashboard(o =>
 {
-    o.Security.AddUser("admin", builder.Configuration["Dashboard:AdminPassword"]!);
-    o.Security.SigningKey = builder.Configuration["Dashboard:SigningKey"]; // 32+ characters
+    o.Security.AddAdmin("admin", builder.Configuration["AdminPassword"]!);
+    o.Security.SigningKey = builder.Configuration["SigningKey"];          // 32+ characters
     o.Security.TokenLifetime = TimeSpan.FromHours(8);                     // default
 })
 ```
@@ -123,28 +123,25 @@ Admins see two more pages:
   Any key can have a rate limit. Change a key's settings later with **Edit**; the key itself
   stays the same.
 
-Both are kept in a store's Settings table, which every built-in database has, so nothing is added
-to the configuration and every server sharing the database sees the same users and keys (within
-30 seconds; at once on the server where the change was made). Passwords are stored as
-PBKDF2-SHA256 hashes with a random salt, API keys as SHA-256 hashes.
+Each database keeps its own users and keys, in its Settings table (every built-in database has
+one), so nothing is added to the configuration and every server sharing a database sees the same
+users and keys (within 30 seconds; at once on the server where the change was made). Passwords are
+stored as PBKDF2-SHA256 hashes with a random salt, API keys as SHA-256 hashes.
 
-With several stores, say which one keeps them with `Security:AccountStore` (and the collector's
-`ApiKeyStore`, if it runs in another app):
+With several databases, both pages manage the one picked in the sidebar:
 
-```json
-{ "PowerTraces": { "Dashboard": { "Security": { "AccountStore": "Main" } } } }
-```
+- **Signing in** checks the name and password against every database. The user sees only the
+  databases where they matched; with no match anywhere, they can't sign in. Admins see them all.
+  A user's new password is set in every database they signed in to.
+- **An API key** writes only to the databases that keep it. A database with no key gets nothing
+  from the collector (the app's own exporter writes to it directly and needs none).
 
-Left unset, the first store keeps them, and the dashboard lists that as a setup problem until a
-store is chosen: otherwise reordering the stores would silently move the accounts to an empty
-list. Both pages say which store keeps them.
-
-The API behind the pages, for admins only: `GET`/`POST api/admin/users`,
-`PUT api/admin/users/{name}/password`, `DELETE api/admin/users/{name}`, `GET`/`POST
-api/admin/api-keys` and `DELETE api/admin/api-keys/{id}`. A user's own password:
+The API behind the pages, for admins only, per database (`api/src/{slug}/admin/...`; plain
+`api/admin/...` is the first): `GET`/`POST admin/users`, `PUT admin/users/{name}/password`,
+`DELETE admin/users/{name}`, `GET`/`POST admin/api-keys` and `DELETE admin/api-keys/{id}`. A user's own password:
 `POST api/auth/password` with `{"currentPassword": "...", "newPassword": "..."}`.
 
-The older `MapPowerTracesDashboard(prefix, provider, username, password)` arguments still work and
+The older `MapPowerTracesDashboard(path, provider, username, password)` arguments still work and
 add one admin account. They give that account the login page above, not HTTP Basic Auth.
 
 To use your organization's single sign-on (Entra ID, Okta, Keycloak, ADFS, Windows
@@ -196,20 +193,20 @@ app.UseForwardedHeaders();
 ```json
 {
   "PowerTraces": {
-    "ConnectionString": "",
+    "SqlServer": "",
     "Dashboard": {
-      "Prefix": "/otel",
+      "Path": "/otel",
       "Hosts": [ "*:5000" ],
-      "Ui": { "Title": "Orders API", "Subtitle": "Production", "RetentionSweepInterval": "01:00:00" },
-      "Security": {
-        "Users": { "admin": "" },
-        "SigningKey": "",
-        "TokenLifetime": "08:00:00",
-        "AllowedNetworks": [ "10.20.0.0/16", "192.168.1.25" ],
-        "ShowBlockedAddressPage": true,
-        "MaxFailedLogins": 5,
-        "LockoutDuration": "00:15:00"
-      }
+      "Title": "Orders API",
+      "Subtitle": "Production",
+      "RetentionSweepInterval": "01:00:00",
+      "Admins": { "admin": "" },
+      "SigningKey": "",
+      "TokenLifetime": "08:00:00",
+      "AllowedNetworks": [ "10.20.0.0/16", "192.168.1.25" ],
+      "ShowBlockedAddressPage": true,
+      "MaxFailedLogins": 5,
+      "LockoutDuration": "00:15:00"
     }
   }
 }
@@ -217,24 +214,23 @@ app.UseForwardedHeaders();
 
 - **`Hosts`** keeps the dashboard to some hosts or ports, e.g. `"*:5000"`, when the app serves other
   things on other ports.
-- **`Security:Users`** holds only the admins (other users are added on the dashboard); left out,
-  there's no login. **`Security:AccountStore`** names the store that keeps the users and API keys
-  admins add (default: the first). And **`Security:AllowedNetworks`** left out
-  accepts every address.
-- **Callbacks.** `.AddDashboard(o => ...)` still works alongside, for anything set in code; it runs
-  after the configuration.
+- **`Admins`** holds only the admins (other users are added on the dashboard); left out, there's
+  no login; the users and API keys admins add are kept in each database. And **`AllowedNetworks`** left out accepts every address.
+- **Callbacks.** `.AddDashboard(o => ...)` and `services.Configure<PowerTracesDashboardMountOptions>(...)`
+  work alongside, for anything set in code; they run after the configuration. In code, the
+  page's settings are under `o.Ui` and the sign-in ones under `o.Security`.
 - **Secrets.** Keep passwords and `SigningKey` empty in the file and supply them from user secrets,
-  environment variables (`PowerTraces__Dashboard__Security__Users__admin=...`) or a key vault. A
-  user with an empty password locks the dashboard (503 for everyone, details in the log) until it's
+  environment variables (`PowerTraces__Dashboard__Admins__admin=...`) or a key vault. An
+  admin with an empty password locks the dashboard (503 for everyone, details in the log) until it's
   filled in; it never opens up without one.
-- **Setup problems** (a store left out, the collector turned off, a duplicate exporter skipped) never
-  stop the app. They're shown to signed-in users in a bar at the top of every page. With no store at
-  all, the dashboard says so instead of showing empty pages. A store that can't be reached (its
-  database is down, a wrong password) answers 503 with the reason, is listed the same way, and
-  clears itself once it works again. The other stores keep working.
+- **Setup problems** (a database left out, the collector turned off, a duplicate exporter skipped)
+  never stop the app, and nothing is checked at startup. They're shown to signed-in users in a bar
+  at the top of every page. With no database at all, the dashboard says so instead of showing empty
+  pages. A database that can't be reached (it's down, a wrong password) answers 503 with the
+  reason, is listed the same way, and clears itself once it works again. The others keep working.
 
 The [main README](https://github.com/powertraces/power-traces-sdk#everything-in-appsettingsjson)
-covers stores, the exporter, secrets and per-environment files.
+covers databases, the exporter, secrets and per-environment files.
 
 ## Database connections
 
@@ -249,22 +245,25 @@ their connection immediately.
 
 ## Multiple databases at once
 
-The dashboard doesn't need to be told where the data is: it shows every store added to
-`AddPowerTraces(...)`. With more than one, the sidebar gets a **Source** picker that lists them by
-name. Names must be unique: when two match, only the first is used and the problem is reported.
+The dashboard doesn't need to be told where the data is: it shows every database added to
+`AddPowerTraces()`. With more than one, the sidebar gets a **Source** picker that lists them by
+name, the key they're listed under. Names must be unique: when two match, only the first is used
+and the problem is reported.
 
 ```json
 "PowerTraces": {
-  "Stores": {
-    "Production": { "Provider": "SqlServer",  "ConnectionString": "" },
-    "Staging":    { "Provider": "SqlServer",  "ConnectionString": "" },
-    "Analytics":  { "Provider": "PostgreSql", "ConnectionString": "" }
+  "SqlServer": {
+    "Production": "",
+    "Staging": ""
+  },
+  "PostgreSql": {
+    "Analytics": ""
   }
 }
 ```
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddSqlServer()
     .AddPostgreSql()
     .AddDashboard();
@@ -272,7 +271,8 @@ builder.Services.AddPowerTraces(builder.Configuration)
 
 Or in code: `.AddSqlServer("Production", prodCs).AddSqlServer("Staging", stagingCs)`.
 
-Stores from configuration are listed in name order; stores added in code, in the order they're added.
+Databases from configuration are listed by kind, in the order the `.AddXxx()` calls are made, then
+in name order; databases added in code come after, in the order they're added.
 
 - **Links.** The chosen store is part of the page's address (`/otel/s/production/traces/…`), so a
   copied link opens on the same store. An address without one, such as an older link or plain
@@ -292,7 +292,7 @@ exporters stay in the apps that produce the telemetry.
 
 ## Excluding the dashboard's own traffic
 
-With `.AddExporter()` in the same `AddPowerTraces(...)`, requests to the dashboard aren't recorded:
+With `.AddExporter()` in the same `AddPowerTraces()`, requests to the dashboard aren't recorded:
 browsing it doesn't fill the trace list. With the older `AddPowerTracesXxxExporter(connectionString)`,
 add the mount yourself: `o.ExcludePaths.Add("^/otel(/|$)")`.
 

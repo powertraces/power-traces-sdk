@@ -22,15 +22,15 @@ using PowerTraces;
 builder.Services.AddOpenTelemetry()
     .WithTracing(t => t.AddAspNetCoreInstrumentation());   // the instrumentation you want
 
-builder.Services.AddPowerTraces(builder.Configuration)
-    .AddSqlServer()          // the database: PowerTraces:ConnectionString
+builder.Services.AddPowerTraces()
+    .AddSqlServer()          // the database: PowerTraces:SqlServer
     .AddExporter();       // this app's traces and logs, written there
 ```
 
 ```json
 {
   "PowerTraces": {
-    "ConnectionString": "Server=.;Database=Telemetry;Trusted_Connection=True;TrustServerCertificate=True",
+    "SqlServer": "Server=.;Database=Telemetry;Trusted_Connection=True;TrustServerCertificate=True",
     "Schema": "powertraces",
     "Exporter": {
       "CommandTimeoutSeconds": 30,
@@ -43,16 +43,23 @@ builder.Services.AddPowerTraces(builder.Configuration)
 - **`Schema`** is the schema the tables live under. Default `powertraces`.
 - **`ExcludePaths`** takes regular expressions, matched against the real path and the route; a
   match drops the whole trace.
-- **The connection string** can also be `ConnectionStrings:PowerTraces`. Keep passwords out of the
-  file: user secrets, or an environment variable (`PowerTraces__ConnectionString=...`).
+- **The connection string** can also be `ConnectionStrings:PowerTraces`, when SqlServer is the only
+  kind of database added. Keep passwords out of the file: user secrets, or an environment variable
+  (`PowerTraces__SqlServer=...`).
 - **Without configuration:** `.AddSqlServer("Main", connectionString)`, and
   `.AddExporter(o => { o.CommandTimeoutSeconds = 60; o.ExcludePaths.Add(@"^/health$"); })`.
 - **Code-only settings:** `OnExportError` is a callback, so it goes in code:
   `.AddExporter(o => o.OnExportError = ex => logger.LogWarning(ex, "PowerTraces export failed"))`.
 
-Several databases, of this kind or others, go under `PowerTraces:Stores`, each with a name and a
-`"Provider": "SqlServer"`; see the
-[main README](https://github.com/powertraces/power-traces-sdk#everything-in-appsettingsjson).
+Several databases of this kind are listed by name, each a connection string or an object with its
+own `ConnectionString`, `Schema` and `MaxConcurrentQueries`; the name is what the dashboard shows:
+
+```json
+{ "PowerTraces": { "SqlServer": { "Production": "...", "Staging": "..." } } }
+```
+
+Other kinds sit beside it, each with its own `.AddXxx()`; see the
+[main README](https://github.com/powertraces/power-traces-sdk#the-databases).
 
 The older calls still work, for apps already using them: `AddPowerTracesMsSqlExporter(connectionString)`
 inside `WithTracing`/`WithLogging`, and `AddPowerTracesMsSqlDashboard(connectionString)`.
@@ -62,7 +69,7 @@ inside `WithTracing`/`WithLogging`, and `AddPowerTracesMsSqlDashboard(connection
 Add [`PowerTraces.Dashboard`](https://www.nuget.org/packages/PowerTraces.Dashboard):
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddSqlServer()
     .AddExporter()
     .AddDashboard();

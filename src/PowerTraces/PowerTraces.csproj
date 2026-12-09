@@ -26,9 +26,12 @@
          version that does (1.15.3, the first without a known vulnerability), so apps that reference
          it themselves keep their own version rather than hit a downgrade error. -->
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.15.3" />
-    <!-- For the IConfiguration overloads (PowerTracesConfiguration): every setting can come from
-         the "PowerTraces" section of appsettings.json. -->
+    <!-- Every setting can come from the "PowerTraces" section of the app's configuration, read
+         from IConfiguration in DI when AddPowerTraces() isn't given one. -->
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.11" />
+    <!-- services.Configure<T>(...) for every PowerTraces settings class, named per database for
+         PowerTracesDashboardOptions. -->
+    <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.11" />
     <!-- Keyed services, for registering dashboard stores (PowerTracesDashboardSources). -->
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.11" />
   </ItemGroup>

@@ -29,6 +29,7 @@ internal sealed class HttpDiagnosticsCapture(CaptureState state, IServiceProvide
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        state.Load(services);
         lock (_subscriptions)
         {
             _subscriptions.Add(DiagnosticListener.AllListeners.Subscribe(this));

@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -31,17 +30,8 @@ public static class PowerTracesBuilderCaptureExtensions
     /// hides the values of fields such as passwords and tokens.</remarks>
     public static PowerTracesBuilder AddBodyCapture(this PowerTracesBuilder builder, Action<PowerTracesBodyCaptureOptions>? configure = null)
     {
-        var options = new PowerTracesBodyCaptureOptions();
-        builder.Section?.GetSection("BodyCapture").Bind(options);
-        configure?.Invoke(options);
-
-        var state = Setup(builder);
-        state.Body = BodySettings.From(options, builder.Problems);
-        if (state.Body.Outgoing)
-        {
-            SetupOutgoing(builder);
-        }
-
+        Setup(builder).BodySetup = new(configure);
+        SetupOutgoing(builder);
         return builder;
     }
 
@@ -53,17 +43,8 @@ public static class PowerTracesBuilderCaptureExtensions
     /// (<see cref="PowerTracesHeaderCaptureOptions.HiddenHeaders"/>).</remarks>
     public static PowerTracesBuilder AddHeaderCapture(this PowerTracesBuilder builder, Action<PowerTracesHeaderCaptureOptions>? configure = null)
     {
-        var options = new PowerTracesHeaderCaptureOptions();
-        builder.Section?.GetSection("HeaderCapture").Bind(options);
-        configure?.Invoke(options);
-
-        var state = Setup(builder);
-        state.Headers = HeaderSettings.From(options, builder.Problems);
-        if (state.Headers.Outgoing)
-        {
-            SetupOutgoing(builder);
-        }
-
+        Setup(builder).HeaderSetup = new(configure);
+        SetupOutgoing(builder);
         return builder;
     }
 
@@ -75,12 +56,7 @@ public static class PowerTracesBuilderCaptureExtensions
     /// <c>UserCapture</c> section, then <paramref name="configure"/>.</summary>
     public static PowerTracesBuilder AddUserCapture(this PowerTracesBuilder builder, Action<PowerTracesUserCaptureOptions>? configure = null)
     {
-        var options = new PowerTracesUserCaptureOptions();
-        builder.Section?.GetSection("UserCapture").Bind(options);
-        configure?.Invoke(options);
-
-        var hidden = new HashSet<string>(options.HiddenClaims.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()), StringComparer.OrdinalIgnoreCase);
-        Setup(builder).User = context => new ValueTask<IEnumerable<Claim>?>(context.User.Claims.Where(c => !UserClaims.IsHidden(c, hidden)));
+        Setup(builder).UserSetup = new(configure);
         return builder;
     }
 
@@ -94,7 +70,9 @@ public static class PowerTracesBuilderCaptureExtensions
         where TResolver : class, IPowerTracesUserResolver
     {
         builder.Services.TryAddScoped<TResolver>();
-        Setup(builder).User = context => context.RequestServices.GetRequiredService<TResolver>().ResolveAsync(context);
+        var state = Setup(builder);
+        state.UserSetup = null;
+        state.User = context => context.RequestServices.GetRequiredService<TResolver>().ResolveAsync(context);
         return builder;
     }
 
@@ -110,17 +88,22 @@ public static class PowerTracesBuilderCaptureExtensions
     public static PowerTracesBuilder AddUserCapture(this PowerTracesBuilder builder, Func<HttpContext, IEnumerable<Claim>?> resolver)
     {
         ArgumentNullException.ThrowIfNull(resolver);
-        Setup(builder).User = context => new ValueTask<IEnumerable<Claim>?>(resolver(context));
+        var state = Setup(builder);
+        state.UserSetup = null;
+        state.User = context => new ValueTask<IEnumerable<Claim>?>(resolver(context));
         return builder;
     }
 
     private static CaptureState Setup(PowerTracesBuilder builder)
     {
         var state = CaptureState.GetOrAdd(builder.Services);
+        state.Builder = builder;
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IStartupFilter, CaptureStartupFilter>());
         return state;
     }
 
+    /// <summary>The HttpClient side: it records only when the settings, read at startup, turn
+    /// <c>Outgoing</c> on.</summary>
     private static void SetupOutgoing(PowerTracesBuilder builder)
     {
         if (builder.Services.Any(d => d.ServiceType == typeof(IHttpMessageHandlerBuilderFilter) && d.ImplementationType == typeof(CaptureHandlerFilter)))

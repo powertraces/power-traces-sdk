@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PowerTraces.Dashboard;
+using PowerTraces.Dashboard.Accounts;
 using PowerTraces.Exporters;
 using PowerTraces.Storage;
 
@@ -9,10 +10,17 @@ namespace PowerTraces.Collector.Internal;
 
 /// <summary>One store the collector writes to, with the state the exporter keeps per writer:
 /// which traces were found to be ignored (so their later spans are dropped too) and which traces
-/// already have spans stored (so they can be purged once their root turns out to be ignored).</summary>
-internal sealed class CollectorStore(string name, PowerTracesDatabaseProvider provider, IStorageWriter writer, int maxConcurrentWrites)
+/// already have spans stored (so they can be purged once their root turns out to be ignored); and
+/// the API keys admins added to it on the dashboard, the only keys it accepts.</summary>
+internal sealed class CollectorStore(string name, PowerTracesDatabaseProvider provider, IStorageWriter writer, int maxConcurrentWrites, PowerTracesAccounts? accounts)
 {
     private const int RecentTraceCapacity = 10_000;
+
+    // The keys as last read (the accounts cache them, so this reads the database at most every
+    // PowerTracesAccounts.CacheFor): kept when the database can't be read for a while, so senders
+    // aren't turned away because of it. Null until read once.
+    private ApiKeyIndex? _keys;
+    private DateTime _retryKeysAt;
 
     public string Name { get; } = name;
     public PowerTracesDatabaseProvider Provider { get; } = provider;
@@ -20,12 +28,38 @@ internal sealed class CollectorStore(string name, PowerTracesDatabaseProvider pr
     public SemaphoreSlim WriteSlots { get; } = new(maxConcurrentWrites, maxConcurrentWrites);
     public RecentTraceIds IgnoredTraces { get; } = new(RecentTraceCapacity);
     public RecentTraceIds TracesWithStoredChildren { get; } = new(RecentTraceCapacity);
+
+    /// <summary>This store's API keys, indexed by hash; the last ones read when its database can't
+    /// be reached; null when they were never read. Empty for a store without a Settings table.</summary>
+    public async Task<ApiKeyIndex?> KeysAsync(CancellationToken ct)
+    {
+        if (accounts is null)
+        {
+            return ApiKeyIndex.Empty;
+        }
+
+        if (_keys is not null && DateTime.UtcNow < _retryKeysAt)
+        {
+            return _keys;
+        }
+
+        try
+        {
+            _keys = await accounts.ApiKeyIndexAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Not every request should wait on a database that's down: try again in a few seconds.
+            _retryKeysAt = DateTime.UtcNow.AddSeconds(5);
+        }
+
+        return _keys;
+    }
 }
 
-/// <summary>Finds the stores the collector writes to — the ones registered with a provider
-/// package's <c>AddPowerTracesXxxDashboard</c>, narrowed by
-/// <see cref="PowerTracesCollectorOptions.SupportedProviders"/> and
-/// <see cref="PowerTracesCollectorOptions.Stores"/> — and writes to them.</summary>
+/// <summary>Finds the databases the collector writes to — every one added to
+/// <c>AddPowerTraces()</c>, narrowed by <see cref="PowerTracesCollectorOptions.Databases"/> — and
+/// writes to them.</summary>
 internal sealed class CollectorStores
 {
     private const string Part = "Collector";
@@ -244,7 +278,7 @@ internal sealed class CollectorStores
     private void Report(CollectorStore store, Exception ex, string action)
     {
         _logger.LogError(ex, "PowerTraces collector: failed {Action} store \"{Store}\".", action, store.Name);
-        _problems.Report("Stores", PowerTracesProblemSeverity.Error,
+        _problems.Report("Databases", PowerTracesProblemSeverity.Error,
             $"Store \"{store.Name}\" can't be reached: {PowerTracesConnectionStrings.SafeReason(ex, store.Provider)} (while the collector was {action} it)", PowerTracesProblems.StoreKey(store.Name));
         try
         {
@@ -263,35 +297,40 @@ internal sealed class CollectorStores
         var problems = PowerTracesProblems.For(services);
         var registered = PowerTracesDashboardSources.GetSources(services);
 
-        var unknown = options.Stores.Where(n => !registered.Any(s => string.Equals(s.Name, n, StringComparison.OrdinalIgnoreCase))).ToList();
+        var unknown = options.Databases.Where(n => !registered.Any(s => string.Equals(s.Name, n, StringComparison.OrdinalIgnoreCase))).ToList();
         if (unknown.Count > 0)
         {
             problems.Report(Part, PowerTracesProblemSeverity.Error,
-                $"{nameof(PowerTracesCollectorOptions.Stores)} names {string.Join(", ", unknown.Select(n => $"\"{n}\""))}, which isn't a registered store, so nothing " +
-                $"is written there. Registered stores: {(registered.Count == 0 ? "none" : string.Join(", ", registered.Select(s => $"\"{s.Name}\"")))}.");
+                $"Collector:{nameof(PowerTracesCollectorOptions.Databases)} names {string.Join(", ", unknown.Select(n => $"\"{n}\""))}, which isn't a database that was added, so nothing " +
+                $"is written there. Databases: {(registered.Count == 0 ? "none" : string.Join(", ", registered.Select(s => $"\"{s.Name}\"")))}.");
         }
 
         var stores = new List<CollectorStore>();
-        foreach (var source in registered
-            .Where(s => options.SupportedProviders.Count == 0 || options.SupportedProviders.Contains(s.Provider))
-            .Where(s => options.Stores.Count == 0 || options.Stores.Contains(s.Name, StringComparer.OrdinalIgnoreCase)))
+        foreach (var source in registered.Where(s => options.Databases.Count == 0 || options.Databases.Contains(s.Name, StringComparer.OrdinalIgnoreCase)))
         {
-            var writer = services.GetKeyedService<IStorageWriter>(PowerTracesDashboardSources.StoreKey(source.Name));
+            var writer = PowerTracesDashboardSources.GetWriter(services, source.Name);
             if (writer is null)
             {
-                problems.Report(Part, PowerTracesProblemSeverity.Error, $"Store \"{source.Name}\" can't be written to (it was registered without a writer), so it's skipped.");
+                problems.Report(Part, PowerTracesProblemSeverity.Error, $"Database \"{source.Name}\" can't be written to (it was registered without a writer), so it's skipped.");
                 continue;
             }
 
-            stores.Add(new CollectorStore(source.Name, source.Provider, writer, options.MaxConcurrentWritesPerStore));
+            var accounts = PowerTracesDashboardSources.GetStore(services, source.Name) is { } store ? PowerTracesAccounts.For(store) : null;
+            if (accounts is null)
+            {
+                problems.Report(Part, PowerTracesProblemSeverity.Warning,
+                    $"Database \"{source.Name}\" can't keep API keys (it has no Settings table), so the collector never writes to it.");
+            }
+
+            stores.Add(new CollectorStore(source.Name, source.Provider, writer, options.MaxConcurrentWritesPerStore, accounts));
         }
 
         if (stores.Count == 0)
         {
             problems.Report(Part, PowerTracesProblemSeverity.Error,
-                "The collector has no store to write to, so it refuses telemetry (503) until one is set up. Add one to AddPowerTraces(...) " +
-                "(e.g. .AddSqlServer()), and check SupportedProviders and Stores. " +
-                $"Registered: {(registered.Count == 0 ? "none" : string.Join(", ", registered.Select(s => $"{s.Name} ({s.Provider})")))}.");
+                "The collector has no database to write to, so it refuses telemetry (503) until one is set up. Add one to AddPowerTraces() " +
+                "(e.g. .AddSqlServer() with PowerTraces:SqlServer set), and check Collector:Databases. " +
+                $"Databases: {(registered.Count == 0 ? "none" : string.Join(", ", registered.Select(s => $"{s.Name} ({s.Provider})")))}.");
         }
 
         return stores;

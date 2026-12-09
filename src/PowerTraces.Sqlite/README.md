@@ -22,15 +22,15 @@ using PowerTraces;
 builder.Services.AddOpenTelemetry()
     .WithTracing(t => t.AddAspNetCoreInstrumentation());   // the instrumentation you want
 
-builder.Services.AddPowerTraces(builder.Configuration)
-    .AddSqlite()          // the database: PowerTraces:ConnectionString
+builder.Services.AddPowerTraces()
+    .AddSqlite()          // the database: PowerTraces:Sqlite
     .AddExporter();       // this app's traces and logs, written there
 ```
 
 ```json
 {
   "PowerTraces": {
-    "ConnectionString": "telemetry/traces.db",
+    "Sqlite": "telemetry/traces.db",
     "Schema": "powertraces",
     "Exporter": {
       "CommandTimeoutSeconds": 30,
@@ -47,16 +47,22 @@ A file path is enough for SQLite (`"telemetry/traces.db"`); a full connection st
 - **`Schema`** is the table-name prefix (SQLite has no schemas) the tables live under. Default `powertraces`.
 - **`ExcludePaths`** takes regular expressions, matched against the real path and the route; a
   match drops the whole trace.
-- **The connection string** can also be `ConnectionStrings:PowerTraces`. Keep passwords out of the
-  file: user secrets, or an environment variable (`PowerTraces__ConnectionString=...`).
+- **The connection string** can also be `ConnectionStrings:PowerTraces`, when SQLite is the only
+  kind of database added, or an environment variable (`PowerTraces__Sqlite=...`).
 - **Without configuration:** `.AddSqlite("Main", connectionString)`, and
   `.AddExporter(o => { o.CommandTimeoutSeconds = 60; o.ExcludePaths.Add(@"^/health$"); })`.
 - **Code-only settings:** `OnExportError` is a callback, so it goes in code:
   `.AddExporter(o => o.OnExportError = ex => logger.LogWarning(ex, "PowerTraces export failed"))`.
 
-Several databases, of this kind or others, go under `PowerTraces:Stores`, each with a name and a
-`"Provider": "Sqlite"`; see the
-[main README](https://github.com/powertraces/power-traces-sdk#everything-in-appsettingsjson).
+Several databases of this kind are listed by name, each a connection string or an object with its
+own `ConnectionString`, `Schema` and `MaxConcurrentQueries`; the name is what the dashboard shows:
+
+```json
+{ "PowerTraces": { "Sqlite": { "Main": "telemetry/main.db", "Archive": "telemetry/archive.db" } } }
+```
+
+Other kinds sit beside it, each with its own `.AddXxx()`; see the
+[main README](https://github.com/powertraces/power-traces-sdk#the-databases).
 
 The older calls still work, for apps already using them: `AddPowerTracesSqliteExporter(connectionString)`
 inside `WithTracing`/`WithLogging`, and `AddPowerTracesSqliteDashboard(connectionString)`.
@@ -66,7 +72,7 @@ inside `WithTracing`/`WithLogging`, and `AddPowerTracesSqliteDashboard(connectio
 Add [`PowerTraces.Dashboard`](https://www.nuget.org/packages/PowerTraces.Dashboard):
 
 ```csharp
-builder.Services.AddPowerTraces(builder.Configuration)
+builder.Services.AddPowerTraces()
     .AddSqlite()
     .AddExporter()
     .AddDashboard();

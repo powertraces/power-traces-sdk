@@ -6,9 +6,11 @@ namespace PowerTraces.Dashboard;
 /// database populated by a different process than the one hosting it.</summary>
 public sealed class PowerTracesDashboardOptions
 {
-    /// <summary>The name this store appears under in the dashboard's source picker, e.g.
-    /// "Production" or "Staging". Defaults to the database's name ("SQL Server", "PostgreSQL", ...);
-    /// set it when you register more than one store, since names must be unique.</summary>
+    /// <summary>The name this database appears under in the dashboard's source picker, e.g.
+    /// "Production" or "Staging": the key it's listed under in configuration
+    /// (<c>PowerTraces:SqlServer:Production</c>), or the name given in code. A single database given
+    /// as a plain connection string is named after its kind ("SQL Server", "PostgreSQL", ...). Names
+    /// must be unique.</summary>
     public string? Name { get; set; }
 
     /// <summary>Connection string for whichever database the registering provider package
