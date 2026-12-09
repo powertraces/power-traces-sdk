@@ -17,8 +17,15 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
 {
     public const string ServiceName = "powertraces-collector-check";
 
-    // Only ever talks to this app itself, so its (often development) certificate is trusted.
-    private static readonly HttpClient Client = new(new SocketsHttpHandler
+    // To the address senders use: its certificate is checked, as a sender's client would.
+    private static readonly HttpClient PublicClient = new(new SocketsHttpHandler { AllowAutoRedirect = false })
+    {
+        Timeout = TimeSpan.FromSeconds(15),
+    };
+
+    // To the address the app listens on, which is this app itself: its (often development)
+    // certificate is trusted.
+    private static readonly HttpClient LocalClient = new(new SocketsHttpHandler
     {
         SslOptions = { RemoteCertificateValidationCallback = (_, _, _, _) => true },
         AllowAutoRedirect = false,
@@ -27,7 +34,7 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
         Timeout = TimeSpan.FromSeconds(15),
     };
 
-    public async Task<PowerTracesCollectorCheckResult> RunAsync(string database, string? apiKey, string signal, CancellationToken ct)
+    public async Task<PowerTracesCollectorCheckResult> RunAsync(string database, string? apiKey, string signal, PowerTracesRequestAddress dashboard, CancellationToken ct)
     {
         var options = handler.Options;
         var logs = string.Equals(signal, "logs", StringComparison.OrdinalIgnoreCase);
@@ -52,59 +59,97 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
             return Fail($"The collector doesn't write to \"{database}\": it isn't in Collector:Databases, or it has a setup problem (see the problems list).");
         }
 
-        if (FindAddress(options.Hosts) is not { } target)
-        {
-            return Fail(options.Hosts.Count > 0
-                ? $"The app doesn't listen on any port in Collector:Hosts ({string.Join(", ", options.Hosts)}), so nothing can reach the collector. Add the port to the app's URLs (ASPNETCORE_URLS or Kestrel's endpoints), or remove Hosts."
-                : "Couldn't find an address the app listens on.");
-        }
-
-        var url = $"{target.BaseUrl}{Prefix(options)}/v1/{(logs ? "logs" : "traces")}";
+        var path = $"/v1/{(logs ? "logs" : "traces")}";
         var traceId = Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
-        using var request = new HttpRequestMessage(HttpMethod.Post, url)
-        {
-            Content = new StringContent(logs ? LogBody(traceId) : SpanBody(traceId), Encoding.UTF8, "application/json"),
-        };
-        if (target.Host is not null)
-        {
-            request.Headers.Host = target.Host;
-        }
-
+        var body = logs ? LogBody(traceId) : SpanBody(traceId);
+        string? origin = null;
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
-            request.Headers.TryAddWithoutValidation("x-api-key", apiKey.Trim());
             // A frontend key is only good from its sites: send as if from the first one.
             var keys = await store.KeysAsync(ct).ConfigureAwait(false);
-            if (keys?.Find(CollectorHandler.Hash(apiKey.Trim())) is { Frontend: true, Hosts.Count: > 0 } key)
+            if (keys?.Find(CollectorHandler.Hash(apiKey.Trim())) is { Frontend: true, Hosts.Count: > 0 } frontendKey)
             {
-                request.Headers.TryAddWithoutValidation("Origin", "https://" + key.Hosts[0].Replace("*.", "check.", StringComparison.Ordinal));
+                origin = "https://" + frontendKey.Hosts[0].Replace("*.", "check.", StringComparison.Ordinal);
             }
         }
 
-        if (!string.IsNullOrEmpty(options.StoreHeader))
+        HttpRequestMessage Request(string url, string? hostHeader)
         {
-            request.Headers.TryAddWithoutValidation(options.StoreHeader, store.Name);
+            var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            if (hostHeader is not null)
+            {
+                request.Headers.Host = hostHeader;
+            }
+
+            if (!string.IsNullOrWhiteSpace(apiKey))
+            {
+                request.Headers.TryAddWithoutValidation("x-api-key", apiKey.Trim());
+            }
+
+            if (origin is not null)
+            {
+                request.Headers.TryAddWithoutValidation("Origin", origin);
+            }
+
+            if (!string.IsNullOrEmpty(options.StoreHeader))
+            {
+                request.Headers.TryAddWithoutValidation(options.StoreHeader, store.Name);
+            }
+
+            return request;
         }
 
-        HttpResponseMessage response;
-        try
+        // First the address senders use (the one the page shows), as a sender would.
+        var publicUrl = GetEndpoints(dashboard).HttpUrl + path;
+        var url = publicUrl;
+        string? note = null;
+        HttpResponseMessage? response = null;
+        string? publicError = null;
+        using (var request = Request(publicUrl, null))
         {
-            // The test request isn't the app's own telemetry.
-            using var _ = SuppressInstrumentationScope.Begin();
-            response = await Client.SendAsync(request, ct).ConfigureAwait(false);
+            try
+            {
+                // The test request isn't the app's own telemetry.
+                using var _ = SuppressInstrumentationScope.Begin();
+                response = await PublicClient.SendAsync(request, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+            {
+                publicError = ex.Message;
+            }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+
+        // The app can't always reach its public address from itself (a firewall, DNS, a load
+        // balancer that doesn't loop back): then the address it listens on, with its path base.
+        if (response is null)
         {
-            return new(false, null, $"Couldn't reach the collector at {url}: {ex.Message}", url, null);
+            if (FindAddress(options.Hosts) is not { } target)
+            {
+                return new(false, null, $"Couldn't reach the collector at {publicUrl} from the app itself ({publicError}), nor find an address the app listens on" +
+                    (options.Hosts.Count > 0 ? $" on a port in Collector:Hosts ({string.Join(", ", options.Hosts)})." : "."), publicUrl, null);
+            }
+
+            url = $"{target.BaseUrl}{dashboard.PathBase}{Prefix(options)}{path}";
+            note = $"The app couldn't reach {publicUrl} from itself ({publicError}), so the test went to {url}, where it listens. Check that senders can reach {publicUrl}. ";
+            using var request = Request(url, target.Host);
+            try
+            {
+                using var _ = SuppressInstrumentationScope.Begin();
+                response = await LocalClient.SendAsync(request, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+            {
+                return new(false, null, $"Couldn't reach the collector at {publicUrl} ({publicError}) or at {url} ({ex.Message}).", url, null);
+            }
         }
 
         using (response)
         {
             var code = (int)response.StatusCode;
-            var body = (await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).Trim();
-            if (body.Length > 300 || body.StartsWith('{') || body.StartsWith('<'))
+            var answer = (await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).Trim();
+            if (answer.Length > 300 || answer.StartsWith('{') || answer.StartsWith('<'))
             {
-                body = "";
+                answer = "";
             }
 
             var what = logs ? "a test log record" : "a test span";
@@ -113,26 +158,27 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
                 HttpStatusCode.OK => $"The collector took {what} (service \"{ServiceName}\") and wrote it to \"{store.Name}\".",
                 HttpStatusCode.Unauthorized when string.IsNullOrWhiteSpace(apiKey) =>
                     "The collector answers, and asks for an API key, as it should. Enter a key to test sending.",
-                HttpStatusCode.Unauthorized => $"Refused: {Or(body, "the API key isn't valid")}. Is it a key of \"{store.Name}\"? Keys are kept per database.",
-                HttpStatusCode.Forbidden when body.Contains("can't send to", StringComparison.Ordinal) =>
-                    $"Refused: {Or(body, "forbidden")}. Keys are kept per database: is it a key of \"{store.Name}\"?",
+                HttpStatusCode.Unauthorized => $"Refused: {Or(answer, "the API key isn't valid")}. Is it a key of \"{store.Name}\"? Keys are kept per database.",
+                HttpStatusCode.Forbidden when answer.Contains("can't send to", StringComparison.Ordinal) =>
+                    $"Refused: {Or(answer, "forbidden")}. Keys are kept per database: is it a key of \"{store.Name}\"?",
                 HttpStatusCode.Forbidden when options.AllowedNetworks.Count > 0 =>
-                    $"Refused: {Or(body, "forbidden")}. If it's about the address: the test comes from the app itself, which may not be in AllowedNetworks.",
-                HttpStatusCode.Forbidden => $"Refused: {Or(body, "forbidden")}.",
+                    $"Refused: {Or(answer, "forbidden")}. If it's about the address: the test comes from the app itself, which may not be in AllowedNetworks.",
+                HttpStatusCode.Forbidden => $"Refused: {Or(answer, "forbidden")}.",
                 HttpStatusCode.NotFound => $"Nothing answers at {url}: the collector's routes don't match. Check Collector:Hosts and HttpPrefix.",
-                HttpStatusCode.TooManyRequests => $"Refused: {Or(body, "the key's rate limit is used up")}.",
-                _ => $"The collector answered {code}{(body.Length > 0 ? ": " + body : ".")}",
+                HttpStatusCode.TooManyRequests => $"Refused: {Or(answer, "the key's rate limit is used up")}.",
+                _ => $"The collector answered {code}{(answer.Length > 0 ? ": " + answer : ".")}",
             };
 
-            return new(response.StatusCode == HttpStatusCode.OK, code, message, url, response.StatusCode == HttpStatusCode.OK && !logs ? traceId : null);
+            return new(response.StatusCode == HttpStatusCode.OK, code, note + message, url, response.StatusCode == HttpStatusCode.OK && !logs ? traceId : null);
         }
 
         static string Or(string text, string fallback) => text.Length > 0 ? text.TrimEnd('.') : fallback;
         static PowerTracesCollectorCheckResult Fail(string message) => new(false, null, message, null, null);
     }
 
-    public PowerTracesCollectorEndpoints GetEndpoints(string scheme, string host)
+    public PowerTracesCollectorEndpoints GetEndpoints(PowerTracesRequestAddress dashboard)
     {
+        var (scheme, host, pathBase) = (dashboard.Scheme, dashboard.Host, dashboard.PathBase);
         var options = handler.Options;
         var prefix = Prefix(options);
         var problem = !handler.Mapped
@@ -155,7 +201,7 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
         {
             if (onDashboard)
             {
-                return $"{scheme}://{host}";
+                return $"{scheme}://{host}{pathBase}";
             }
 
             // The dashboard's host, on a port the collector answers on (OTLP's usual one first).
@@ -167,7 +213,7 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
             var targetPort = patternPort ?? port;
             var targetScheme = ServerAddresses().FirstOrDefault(a => a.Port == targetPort)?.Scheme ?? scheme;
             var isDefault = (targetScheme == "https" && targetPort == 443) || (targetScheme == "http" && targetPort == 80);
-            return isDefault ? $"{targetScheme}://{name}" : $"{targetScheme}://{name}:{targetPort}";
+            return (isDefault ? $"{targetScheme}://{name}" : $"{targetScheme}://{name}:{targetPort}") + pathBase;
         }
 
         return new(

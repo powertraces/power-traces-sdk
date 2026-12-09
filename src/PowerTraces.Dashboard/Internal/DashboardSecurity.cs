@@ -301,7 +301,7 @@ internal sealed class DashboardSecurity
         // Where apps should send to, for the "How to send" part of the API keys page.
         protectedApi.MapGet("/admin/collector", (Func<HttpContext, Task<IResult>>)(context => AsAdminAsync(context, _ =>
             Task.FromResult(context.RequestServices.GetService<IPowerTracesCollectorCheck>() is { } check
-                ? Results.Ok(new CollectorResponse(store, check.GetEndpoints(context.Request.Scheme, context.Request.Host.Value ?? "localhost")))
+                ? Results.Ok(new CollectorResponse(store, check.GetEndpoints(AddressOf(context.Request))))
                 : Results.Json(new ErrorResponse("This app has no collector: add .AddCollector() to services.AddPowerTraces().", null), statusCode: StatusCodes.Status404NotFound)))));
 
         // Sends a test span or log to this app's own collector, as another app would, to this store.
@@ -313,7 +313,7 @@ internal sealed class DashboardSecurity
             }
 
             var signal = string.Equals(request.Signal, ApiKeySignals.Logs, StringComparison.OrdinalIgnoreCase) ? ApiKeySignals.Logs : ApiKeySignals.Traces;
-            return Results.Ok(await check.RunAsync(store, request.ApiKey, signal, context.RequestAborted).ConfigureAwait(false));
+            return Results.Ok(await check.RunAsync(store, request.ApiKey, signal, AddressOf(context.Request), context.RequestAborted).ConfigureAwait(false));
         }));
 
         protectedApi.MapDelete("/admin/api-keys/{id:guid}", (Guid id, HttpContext context) => AsAdminAsync(context, async accounts =>
@@ -721,6 +721,10 @@ internal sealed class DashboardSecurity
     private sealed record SessionResponse(string Username, DateTimeOffset ExpiresAt, bool IsAdmin, bool CanChangePassword, bool CanManageAccounts, bool CanTestCollector);
 
     internal sealed record CollectorTestRequest(string? ApiKey, string? Signal);
+
+    /// <summary>Where the browser reached the dashboard, the app's path base included.</summary>
+    private static PowerTracesRequestAddress AddressOf(HttpRequest request) =>
+        new(request.Scheme, request.Host.HasValue ? request.Host.Value! : "localhost", request.PathBase.HasValue ? request.PathBase.Value!.TrimEnd('/') : "");
 
     private sealed record CollectorResponse(string Database, PowerTracesCollectorEndpoints Endpoints);
 

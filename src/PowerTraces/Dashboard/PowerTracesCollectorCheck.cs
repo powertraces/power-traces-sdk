@@ -7,12 +7,14 @@ public interface IPowerTracesCollectorCheck
 {
     /// <summary>Sends one test span (<paramref name="signal"/> <c>traces</c>) or log record
     /// (<c>logs</c>) to <paramref name="database"/>, with <paramref name="apiKey"/> as
-    /// <c>x-api-key</c> (none: only checks that the collector answers).</summary>
-    Task<PowerTracesCollectorCheckResult> RunAsync(string database, string? apiKey, string signal, CancellationToken ct);
+    /// <c>x-api-key</c> (none: only checks that the collector answers). It goes to the address
+    /// <see cref="GetEndpoints"/> gives, as a sender would; when the app can't reach that from
+    /// itself, to the address it listens on.</summary>
+    Task<PowerTracesCollectorCheckResult> RunAsync(string database, string? apiKey, string signal, PowerTracesRequestAddress dashboard, CancellationToken ct);
 
     /// <summary>Where senders should send to, for a dashboard opened at
-    /// <paramref name="scheme"/>://<paramref name="host"/> (as the browser sees it).</summary>
-    PowerTracesCollectorEndpoints GetEndpoints(string scheme, string host);
+    /// <paramref name="dashboard"/> (as the browser sees it).</summary>
+    PowerTracesCollectorEndpoints GetEndpoints(PowerTracesRequestAddress dashboard);
 }
 
 /// <summary>The collector's addresses, as a sender should use them.</summary>
@@ -28,6 +30,10 @@ public interface IPowerTracesCollectorCheck
 /// <param name="Problem">Why nothing can be sent, when that's the case (e.g. not mapped).</param>
 public sealed record PowerTracesCollectorEndpoints(
     string? HttpUrl, string? GrpcUrl, string Source, bool AcceptTraces, bool AcceptLogs, string? StoreHeader, string? Problem);
+
+/// <summary>The address a request to the dashboard came in on: its scheme, host (with the port)
+/// and the app's path base (e.g. <c>/myapp</c> for an IIS sub application).</summary>
+public sealed record PowerTracesRequestAddress(string Scheme, string Host, string PathBase);
 
 /// <summary>What the test request got back.</summary>
 /// <param name="Ok">The collector took the test data and wrote it.</param>

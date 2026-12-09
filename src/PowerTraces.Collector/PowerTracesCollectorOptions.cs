@@ -36,8 +36,9 @@ public sealed class PowerTracesCollectorOptions
     /// service paths.</summary>
     public string HttpPrefix { get; set; } = "";
 
-    /// <summary>The address senders reach the collector on, e.g. <c>https://otel.example.com</c>,
-    /// shown on the dashboard's API keys page (with <see cref="HttpPrefix"/> added). Set it when
+    /// <summary>The address senders reach the collector on, e.g. <c>https://otel.example.com</c>
+    /// (with the app's path when it's a sub application: <c>https://example.com/myapp</c>), shown
+    /// on the dashboard's API keys page (with <see cref="HttpPrefix"/> added) and used to test new keys. Set it when
     /// senders come through a proxy or load balancer, whose address the app can't know. Default: the
     /// address the dashboard is opened on (on a port from <see cref="Hosts"/>, when those are set).</summary>
     public string? PublicUrl { get; set; }
