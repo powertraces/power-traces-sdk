@@ -36,6 +36,12 @@ public sealed class PowerTracesCollectorOptions
     /// service paths.</summary>
     public string HttpPrefix { get; set; } = "";
 
+    /// <summary>The address senders reach the collector on, e.g. <c>https://otel.example.com</c>,
+    /// shown on the dashboard's API keys page (with <see cref="HttpPrefix"/> added). Set it when
+    /// senders come through a proxy or load balancer, whose address the app can't know. Default: the
+    /// address the dashboard is opened on (on a port from <see cref="Hosts"/>, when those are set).</summary>
+    public string? PublicUrl { get; set; }
+
     /// <summary>The only addresses allowed to send: single addresses or CIDR ranges
     /// (<c>"10.0.0.0/8"</c>). Empty (the default): any address. Behind a proxy, the app must apply
     /// forwarded headers, or every sender looks like the proxy.</summary>
@@ -104,6 +110,13 @@ public sealed class PowerTracesCollectorOptions
         if (!AcceptTraces && !AcceptLogs)
         {
             problems.Report(Part, PowerTracesProblemSeverity.Error, $"{nameof(AcceptTraces)} and {nameof(AcceptLogs)} are both off, so the collector accepts nothing.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(PublicUrl)
+            && !(Uri.TryCreate(PublicUrl.Trim(), UriKind.Absolute, out var publicUrl) && publicUrl.Scheme is "http" or "https"))
+        {
+            problems.Report(Part, PowerTracesProblemSeverity.Warning, $"{nameof(PublicUrl)} must be an http:// or https:// address, like https://otel.example.com; it's ignored.");
+            PublicUrl = null;
         }
 
         if (MaxRequestBytes < 1024)

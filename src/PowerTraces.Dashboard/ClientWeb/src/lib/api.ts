@@ -64,6 +64,8 @@ export interface Session {
   canChangePassword: boolean
   /** An admin, and at least one store keeps users and API keys. */
   canManageAccounts: boolean
+  /** An admin, and this app has a collector to test. */
+  canTestCollector: boolean
 }
 
 export const getSession = () => api.get<Session>("api/auth/session").then((r) => r.data)
@@ -123,6 +125,38 @@ export interface CreatedApiKey {
   /** The whole key: shown once, never stored. */
   secret: string
 }
+
+export interface CollectorTestResult {
+  ok: boolean
+  /** The HTTP status the collector answered with, when it answered. */
+  statusCode: number | null
+  message: string
+  /** Where the test was sent. */
+  url: string | null
+  /** The test span's trace, after a trace was written. */
+  traceId: string | null
+}
+
+/** Where apps send to (see PowerTracesCollectorEndpoints on the server). */
+export interface CollectorEndpoints {
+  /** Base for OTLP/HTTP, with the prefix: post to `${httpUrl}/v1/traces` and `/v1/logs`. */
+  httpUrl: string | null
+  grpcUrl: string | null
+  /** "settings" (Collector:PublicUrl), "dashboard" (the address the dashboard is open on) or "hosts". */
+  source: "settings" | "dashboard" | "hosts"
+  acceptTraces: boolean
+  acceptLogs: boolean
+  storeHeader: string | null
+  /** Why nothing can be sent right now, if so. */
+  problem: string | null
+}
+
+export const getCollector = () =>
+  api.get<{ database: string; endpoints: CollectorEndpoints }>("api/admin/collector").then((r) => r.data)
+
+/** Sends a test span or log to this app's own collector, for the active store. */
+export const testCollector = (apiKey: string, signal: Signal) =>
+  api.post<CollectorTestResult>("api/admin/collector/test", { apiKey, signal }).then((r) => r.data)
 
 export const getApiKeys = (opts?: RequestOptions) => api.get<ApiKey[]>("api/admin/api-keys", { signal: opts?.signal }).then((r) => r.data)
 export const createApiKey = (name: string, settings: ApiKeySettings) =>
