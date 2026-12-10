@@ -166,6 +166,7 @@ SQLite without either uses a local `powertraces.db`. A database can also be adde
   "PowerTraces": {
     "SqlServer": { "Production": "", "Staging": "" },
     "Schema": "powertraces",
+    "RetentionSweepInterval": "01:00:00",
     "Exporter": {
       "Databases": [ "Production" ],
       "ExcludePaths": [ "^/health$", "\\.(css|js|png|ico)$" ],
@@ -175,13 +176,15 @@ SQLite without either uses a local `powertraces.db`. A database can also be adde
     "BodyCapture": { "MaxBytes": 16384, "HiddenFields": [ "ssn" ], "ExcludePaths": [ "^/account/" ] },
     "HeaderCapture": { "HiddenHeaders": [ "X-Signature" ] },
     "UserCapture": { "HiddenClaims": [ "emailaddress" ] },
+    "Security": {
+      "Admins": { "admin": "" },
+      "SigningKey": ""
+    },
     "Dashboard": {
       "Path": "/otel",
       "Hosts": [ "*:5000" ],
       "Title": "Orders API",
       "Subtitle": "Production",
-      "Admins": { "admin": "" },
-      "SigningKey": "",
       "AllowedNetworks": [ "10.20.0.0/16" ]
     },
     "Collector": {
@@ -200,8 +203,10 @@ SQLite without either uses a local `powertraces.db`. A database can also be adde
 | `SourceSnapshots` | `PowerTracesSourceSnapshotOptions`, used by `.AddSourceSnapshots()`: `Lines` (default 5, at most 50), `Frames` (default 3, at most 20). |
 | `ServiceTracing` | `PowerTracesServiceTracingOptions`, used by `.AddServiceTracing<T>()` and `.AddAssemblyTracing<T>()`: `Exclude`, `RecordArguments`, `HiddenArguments`, `UseDefaultHiddenArguments`, `MaxArgumentLength`. |
 | `BodyCapture`, `HeaderCapture`, `UserCapture` | Used by `.AddBodyCapture()`, `.AddHeaderCapture()` and `.AddUserCapture()` (see the [PowerTraces.AspNetCore README](src/PowerTraces.AspNetCore)). |
-| `Dashboard` | All in one level: `Path` (default `/otel`), `Hosts`, `Title`, `Subtitle`, `RetentionSweepInterval` (`null` turns the sweep off in this app), `Admins` (the admin accounts, who add other users and collector API keys on the dashboard), `SigningKey`, `TokenLifetime`, `AllowedNetworks`, `ShowBlockedAddressPage`, `MaxFailedLogins`, `LockoutDuration`. |
-| `Collector` | `PowerTracesCollectorOptions`: `Hosts`, `Databases`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
+| `RetentionSweepInterval` | How often this app applies each database's retention policy (default one hour; see [Retention](#retention)). It runs in apps with the dashboard or the collector, even when they're disabled; `00:00:00` (or `null`) turns it off in this app. |
+| `Security` | The dashboard's sign-in: `Admins` (the admin accounts, who add other users and collector API keys on the dashboard), `SigningKey`, `TokenLifetime`, `MaxFailedLogins`, `LockoutDuration`. Left under `Dashboard` instead, they lock the dashboard (503) until moved, rather than leave it open. |
+| `Dashboard` | The dashboard itself, all in one level: `Disabled` (default `false`; `true` maps none of it, page or API, so it answers 404), `Path` (default `/otel`), `Hosts`, `Title`, `Subtitle`, and who may reach it: `AllowedNetworks`, `ShowBlockedAddressPage`. |
+| `Collector` | `PowerTracesCollectorOptions`: `Disabled` (default `false`; `true` maps none of it, so senders get 404), `Hosts`, `Databases`, `AllowedNetworks`, `StoreHeader`, `ExcludePaths`, ... (see its [README](src/PowerTraces.Collector)). |
 
 Things to know:
 
@@ -235,6 +240,10 @@ Things to know:
   for that database, and the entry clears itself once it works again.
 
   The same list is available to code as the `PowerTracesProblems` service, e.g. for a health check.
+- **Turning a part off.** `Dashboard:Disabled` or `Collector:Disabled` set to `true` turns that part
+  off without changing code, e.g. the dashboard on a public server and on in an internal one. A
+  disabled part maps nothing and logs one line saying so. With the dashboard off, the collector keeps
+  accepting the API keys already made; new keys need the dashboard on somewhere.
 - **A broken security setting fails closed.** A dashboard sign-in or network setting that's wrong
   (an admin with an empty password, a `SigningKey` that's too short, an address that isn't one)
   locks the dashboard: it answers 503 to everyone, and the details are only in the log. A collector
@@ -266,13 +275,13 @@ configuration source fills the same keys:
 ```
 # Development: user secrets (stored outside the repository)
 dotnet user-secrets set "PowerTraces:SqlServer:Production" "Server=...;Password=..."
-dotnet user-secrets set "PowerTraces:Dashboard:Admins:admin" "a-strong-password"
-dotnet user-secrets set "PowerTraces:Dashboard:SigningKey" "at-least-32-random-characters..."
+dotnet user-secrets set "PowerTraces:Security:Admins:admin" "a-strong-password"
+dotnet user-secrets set "PowerTraces:Security:SigningKey" "at-least-32-random-characters..."
 
 # Servers and containers: environment variables (":" becomes "__")
 PowerTraces__SqlServer__Production=Server=...;Password=...
-PowerTraces__Dashboard__Admins__admin=a-strong-password
-PowerTraces__Dashboard__SigningKey=at-least-32-random-characters...
+PowerTraces__Security__Admins__admin=a-strong-password
+PowerTraces__Security__SigningKey=at-least-32-random-characters...
 PowerTraces__Dashboard__AllowedNetworks__0=10.20.0.0/16
 ```
 
@@ -536,9 +545,11 @@ follow it:
 - **pinned traces** — a trace's **Keep forever** button exempts it, and the logs that belong to it,
   from retention until it's unpinned.
 
-Retention is off until someone enables it. The app that mounts the dashboard runs the cleanup at startup and then hourly
-(`RetentionSweepInterval` in `MapPowerTracesDashboard`'s `configureUi`; `null` turns it off in
-that app), and **Run cleanup now** runs one on demand. Expired rows are found through the time
+Retention is off until someone enables it. Every app with the dashboard or the collector runs the
+cleanup at startup and then hourly, even when those parts are disabled (`PowerTraces:RetentionSweepInterval`;
+`00:00:00` turns it off in that app). An app with neither can run it with `.AddRetentionSweep()`.
+One app per database is enough, since the policy is stored in the database. **Run cleanup now**
+on the Retention page runs one on demand. Expired rows are found through the time
 indexes and deleted in batches of 500, so cleanup never holds a long lock on tables the exporter is
 writing to.
 

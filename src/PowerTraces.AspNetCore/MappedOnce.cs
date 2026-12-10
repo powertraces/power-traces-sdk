@@ -29,3 +29,18 @@ public static class PowerTracesMappedOnce
         }
     }
 }
+
+/// <summary>What a part turned off in its settings (<c>Enabled: false</c>) returns from its
+/// <c>Map...</c>: no endpoints, so conventions added to it do nothing.</summary>
+public sealed class PowerTracesNothingMapped : IEndpointConventionBuilder
+{
+    public void Add(Action<EndpointBuilder> convention)
+    {
+    }
+
+#if NET7_0_OR_GREATER
+    public void Finally(Action<EndpointBuilder> finallyConvention)
+    {
+    }
+#endif
+}

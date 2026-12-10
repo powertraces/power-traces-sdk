@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Routing;
 using Grpc.AspNetCore.Server;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using PowerTraces.Collector.Internal;
 
 namespace PowerTraces.Collector;
@@ -35,6 +36,7 @@ public static class PowerTracesCollectorExtensions
             options.Check(PowerTracesProblems.For(sp));
             return options;
         });
+        services.AddPowerTracesRetentionSweep();
         services.TryAddSingleton<CollectorStores>();
         services.TryAddSingleton<CollectorHandler>();
         services.TryAddSingleton<PowerTraces.Dashboard.IPowerTracesCollectorCheck, CollectorCheck>();
@@ -74,6 +76,12 @@ public static class PowerTracesCollectorExtensions
         }
 
         var options = handler.Options;
+        if (options.Disabled)
+        {
+            endpoints.ServiceProvider.GetService<ILoggerFactory>()?.CreateLogger("PowerTraces").LogInformation(
+                "The PowerTraces collector is turned off (Collector:Disabled is true): none of it is mapped.");
+            return new PowerTracesNothingMapped();
+        }
 
         // Find the stores now, so their problems are reported at startup rather than at the first request.
         _ = endpoints.ServiceProvider.GetRequiredService<CollectorStores>().All;

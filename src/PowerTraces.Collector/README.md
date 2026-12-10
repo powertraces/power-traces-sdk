@@ -146,6 +146,7 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 
 | Setting | Default | What it does |
 |---|---|---|
+| `Disabled` | `false` | `true` turns the collector off without changing code: none of it is mapped, gRPC or HTTP, so senders get 404. |
 | `Databases` | all | Only the databases with these names. A name that isn't one is reported and skipped. |
 | `AcceptTraces` / `AcceptLogs` | `true` | Which signals to accept. Metrics aren't stored, so they aren't served. |
 | `EnableGrpc` / `EnableHttp` | `true` | Which OTLP transports to serve. |
@@ -178,7 +179,13 @@ straight away. Set `StoreHeader = null` to turn the choice off.
 ```
 
 The API keys aren't in the settings: they're kept in each database, so when the collector runs in
-another app than the dashboard, both see the same keys as long as they use the same databases.
+another app than the dashboard, both see the same keys as long as they use the same databases. The
+collector keeps accepting them when the dashboard is disabled (`Dashboard:Disabled`); adding new
+ones needs the dashboard on somewhere.
+
+An app with the collector also runs the retention cleanup (see the
+[main README](../../README.md#retention)); `PowerTraces:RetentionSweepInterval: "00:00:00"` turns
+that off in this app.
 
 Setup problems never stop the app, and nothing is checked at startup: a missing database, an
 unknown database name or an invalid pattern is logged and shown on the dashboard, and the collector answers 503 (gRPC `UNAVAILABLE`) until

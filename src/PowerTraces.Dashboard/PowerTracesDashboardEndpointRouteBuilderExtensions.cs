@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging;
 using PowerTraces.Dashboard.Internal;
 using PowerTraces.Dashboard.Query;
 
@@ -19,7 +20,7 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
     /// address so links open on the same store.</summary>
     /// <param name="endpoints">The app (or route group) to mount on.</param>
     /// <param name="prefix">The path the dashboard is served under, e.g. "/otel".</param>
-    /// <param name="configureUi">Branding and the retention sweep.</param>
+    /// <param name="configureUi">Branding.</param>
     /// <param name="configureSecurity">Who may open the dashboard: sign-in accounts (a signed token
     /// after login, instead of a password on every request) and the networks it answers.</param>
     public static IEndpointConventionBuilder MapPowerTracesDashboard(
@@ -47,7 +48,17 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
             return endpoints.MapPowerTracesDashboard(PowerTracesConfiguration.DefaultDashboardPath, configureUi: null, configureSecurity: null);
         }
 
-        return Mount(endpoints, mount.Path, mount.Hosts, () => DiscoverSources(endpoints.ServiceProvider), mount.Ui, mount.Security, lockedBecause: null);
+        if (mount.Disabled)
+        {
+            return PowerTracesMappedOnce.GetOrMap(endpoints, "dashboard:disabled", () =>
+            {
+                endpoints.ServiceProvider.GetService<ILoggerFactory>()?.CreateLogger("PowerTraces").LogInformation(
+                    "The PowerTraces dashboard is turned off (Dashboard:Disabled is true): none of it is mapped.");
+                return new PowerTracesNothingMapped();
+            });
+        }
+
+        return Mount(endpoints, mount.Path, mount.Hosts, () => DiscoverSources(endpoints.ServiceProvider), mount.Ui, mount.Security, mount.LockedBecause);
     }
 
     private static List<(string Name, PowerTracesDatabaseProvider? Provider, IDashboardStore Store)> DiscoverSources(IServiceProvider services)
@@ -78,7 +89,7 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
     /// <param name="username">With <paramref name="password"/>: one account for the login page,
     /// the same as adding it to <see cref="PowerTracesDashboardSecurityOptions.Admins"/>.</param>
     /// <param name="password">See <paramref name="username"/>.</param>
-    /// <param name="configureUi">Branding and the retention sweep.</param>
+    /// <param name="configureUi">Branding.</param>
     /// <param name="configureSecurity">Who may open the dashboard: sign-in accounts and the
     /// networks it answers.</param>
     public static IEndpointConventionBuilder MapPowerTracesDashboard(
@@ -217,11 +228,6 @@ public static class PowerTracesDashboardEndpointRouteBuilderExtensions
         var sources = DashboardDataSource.Create(sourceList);
         foreach (var source in sources)
         {
-            if (source.Store is IRetentionStore retention && uiOptions.RetentionSweepInterval is { } sweepInterval && sweepInterval > TimeSpan.Zero)
-            {
-                RetentionSweeper.Start(endpoints.ServiceProvider, source.Store, retention, sweepInterval);
-            }
-
             if (source.Store is ISearchIndexBackfill backfill)
             {
                 SearchIndexBackfiller.Start(endpoints.ServiceProvider, source.Store, backfill);

@@ -38,8 +38,13 @@ var app = builder.Build();
 app.MapPowerTraces();
 ```
 
-Every setting below can be given in code, `.AddDashboard(o => ...)`, or in the
-`PowerTraces:Dashboard` configuration section, where they all sit at one level (see [Settings in appsettings.json](#settings-in-appsettingsjson)).
+Every setting below can be given in code, `.AddDashboard(o => ...)`, or in configuration: the
+dashboard's own in `PowerTraces:Dashboard` and the sign-in in `PowerTraces:Security`, each at one
+level (see [Settings in appsettings.json](#settings-in-appsettingsjson)).
+
+To turn the dashboard off without changing code, set `PowerTraces:Dashboard:Disabled` to `true`:
+none of it is mapped, page or API, so everything under its path answers 404. The collector, if
+added, keeps accepting the API keys already made.
 
 Open `/otel`:
 
@@ -63,13 +68,17 @@ the address the browser uses, e.g. `/myapp/admin/otel`.
 
 ## Retention cleanup
 
-Cleanup follows the policy saved on the Retention page (off until enabled) and runs in the app that
-mounts the dashboard: at startup, then hourly. When several apps mount a dashboard for the same
-database, one is enough — turn it off in the others:
+Cleanup follows the policy saved on the Retention page (off until enabled). It runs in every app
+with the dashboard or the collector, even when they're disabled: at startup, then hourly. It's set
+at the top of the settings, not under `Dashboard`. When several such apps share a database, one is
+enough, so turn it off in the others:
 
-```csharp
-.AddDashboard(o => o.Ui.RetentionSweepInterval = null)   // or "RetentionSweepInterval": null
+```json
+"PowerTraces": { "RetentionSweepInterval": "00:00:00" }
 ```
+
+In code: `AddPowerTraces().Configure(o => o.RetentionSweepInterval = null)`. An app with neither
+the dashboard nor the collector can run it with `.AddRetentionSweep()`.
 
 ## Sign-in (optional)
 
@@ -208,24 +217,32 @@ app.UseForwardedHeaders();
 {
   "PowerTraces": {
     "SqlServer": "",
+    "RetentionSweepInterval": "01:00:00",
+    "Security": {
+      "Admins": { "admin": "" },
+      "SigningKey": "",
+      "TokenLifetime": "08:00:00",
+      "MaxFailedLogins": 5,
+      "LockoutDuration": "00:15:00"
+    },
     "Dashboard": {
+      "Disabled": false,
       "Path": "/otel",
       "Hosts": [ "*:5000" ],
       "Title": "Orders API",
       "Subtitle": "Production",
-      "RetentionSweepInterval": "01:00:00",
-      "Admins": { "admin": "" },
-      "SigningKey": "",
-      "TokenLifetime": "08:00:00",
       "AllowedNetworks": [ "10.20.0.0/16", "192.168.1.25" ],
-      "ShowBlockedAddressPage": true,
-      "MaxFailedLogins": 5,
-      "LockoutDuration": "00:15:00"
+      "ShowBlockedAddressPage": true
     }
   }
 }
 ```
 
+- **`Security`** is the sign-in; **`Dashboard`** is the dashboard itself and who may reach it.
+  `Admins`, `SigningKey`, `TokenLifetime`, `MaxFailedLogins` or `LockoutDuration` written under
+  `Dashboard` lock it (503, with the reason in the log) until they're moved to `Security`, so a
+  setting in the wrong place never leaves it open. `AllowedNetworks` belongs to each part
+  (`Dashboard`, `Collector`); under `Security` it's ignored and reported.
 - **`Hosts`** keeps the dashboard to some hosts or ports, e.g. `"*:5000"`, when the app serves other
   things on other ports.
 - **`Admins`** holds only the admins (other users are added on the dashboard); left out, there's
@@ -234,7 +251,7 @@ app.UseForwardedHeaders();
   work alongside, for anything set in code; they run after the configuration. In code, the
   page's settings are under `o.Ui` and the sign-in ones under `o.Security`.
 - **Secrets.** Keep passwords and `SigningKey` empty in the file and supply them from user secrets,
-  environment variables (`PowerTraces__Dashboard__Admins__admin=...`) or a key vault. An
+  environment variables (`PowerTraces__Security__Admins__admin=...`) or a key vault. An
   admin with an empty password locks the dashboard (503 for everyone, details in the log) until it's
   filled in; it never opens up without one.
 - **Setup problems** (a database left out, the collector turned off, a duplicate exporter skipped)
