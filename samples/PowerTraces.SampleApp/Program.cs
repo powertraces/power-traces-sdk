@@ -90,10 +90,10 @@ app.MapGet("/fail", (ILogger<Program> logger) =>
 });
 
 // The dashboard: traces/logs UI + its query API, mounted at PowerTraces:Dashboard:Path (default
-// /otel), over the database added above. Creates its own tables if they don't exist yet. Its title,
-// admin accounts and allowed networks come from PowerTraces:Dashboard in configuration; leave
-// Admins out for an open dashboard (e.g. when the host already puts it behind its own
-// auth/network boundary).
+// /otel), over the database added above. Creates its own tables if they don't exist yet. Its title
+// and allowed networks come from PowerTraces:Dashboard in configuration (Disabled: true turns it
+// off), the admin accounts from PowerTraces:Security; leave Admins out for an open dashboard (e.g.
+// when the host already puts it behind its own auth/network boundary).
 app.MapPowerTraces();
 
 app.Run();

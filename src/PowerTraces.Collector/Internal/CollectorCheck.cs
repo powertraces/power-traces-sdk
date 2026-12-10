@@ -38,6 +38,11 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
     {
         var options = handler.Options;
         var logs = string.Equals(signal, "logs", StringComparison.OrdinalIgnoreCase);
+        if (options.Disabled)
+        {
+            return Fail(TurnedOff);
+        }
+
         if (!handler.Mapped)
         {
             return Fail("The collector was added but isn't mapped, so nothing answers. Call app.MapPowerTraces() (or app.MapPowerTracesCollector()).");
@@ -176,12 +181,16 @@ internal sealed class CollectorCheck(CollectorHandler handler, CollectorStores s
         static PowerTracesCollectorCheckResult Fail(string message) => new(false, null, message, null, null);
     }
 
+    private const string TurnedOff = "The collector is turned off (PowerTraces:Collector:Disabled is true), so nothing answers.";
+
     public PowerTracesCollectorEndpoints GetEndpoints(PowerTracesRequestAddress dashboard)
     {
         var (scheme, host, pathBase) = (dashboard.Scheme, dashboard.Host, dashboard.PathBase);
         var options = handler.Options;
         var prefix = Prefix(options);
-        var problem = !handler.Mapped
+        var problem = options.Disabled
+            ? TurnedOff
+            : !handler.Mapped
             ? "The collector was added but isn't mapped, so nothing answers. Call app.MapPowerTraces()."
             : options.DisabledReason is not null || stores.All.Count == 0
                 ? "The collector isn't set up, so it refuses everything: see the setup problems."

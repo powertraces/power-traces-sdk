@@ -7,6 +7,10 @@ namespace PowerTraces.Collector;
 /// from the <c>PowerTraces:Collector</c> configuration section.</summary>
 public sealed class PowerTracesCollectorOptions
 {
+    /// <summary>Turns the collector off (default <see langword="false"/>): <see langword="true"/>
+    /// maps none of its endpoints, gRPC or HTTP, so senders get 404, as if it weren't installed.</summary>
+    public bool Disabled { get; set; }
+
     /// <summary>Only write to the databases with these names (the keys under
     /// <c>PowerTraces:SqlServer</c>, ..., case-insensitive). Empty (the default): every database
     /// added. A name that isn't one is reported.</summary>
