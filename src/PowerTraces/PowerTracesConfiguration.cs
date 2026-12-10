@@ -16,9 +16,11 @@ namespace PowerTraces;
 ///     "Archive":   { "ConnectionString": "Host=...", "MaxConcurrentQueries": 4 }
 ///   },
 ///   "Schema": "powertraces",                            // shared by every database
+///   "RetentionSweepInterval": "01:00:00",               // the cleanup, in apps with the dashboard or the collector
 ///   "Exporter":  { "Databases": ["Analytics"], ...PowerTracesExporterOptions },
-///   "Collector": { "Databases": ["Archive"], ...PowerTracesCollectorOptions },
-///   "Dashboard": { "Path": "/otel", "Title": "...", "Admins": [...], ... }
+///   "Security":  { "Admins": { "admin": "..." }, "SigningKey": "...", ... },
+///   "Dashboard": { "Disabled": false, "Path": "/otel", "Title": "...", "AllowedNetworks": [...], ... },
+///   "Collector": { "Disabled": false, "Databases": ["Archive"], ...PowerTracesCollectorOptions }
 /// }
 /// </code>
 /// With a single database package, <c>ConnectionStrings:PowerTraces</c> works too.
